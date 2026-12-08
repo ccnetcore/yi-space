@@ -65,6 +65,10 @@ export interface TerminalProject {
 export interface TerminalRecord {
   /** Full remote session creation URL. Credentials are stored separately by the main process. */
   remoteEndpoint?: string;
+  remoteDefaultModel?: string;
+  /** Resolve the current YiXin AI provider key when opening this session. */
+  remoteUseYiKey?: boolean;
+  remoteKeySlot?: 'alternate';
   projectId?: string;
   pinned?: boolean;
   mode?: WorkMode;

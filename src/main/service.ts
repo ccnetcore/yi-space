@@ -134,10 +134,10 @@ export class Service {
     this.store = new Store(root);
     seedPresetAgents(this.store);
     this.tools = new LocalTools();
-    this.terminals = new TerminalManager(this.store, this.tools, executable);
-    this.git = new GitManager(this.store, this.tools);
     this.vault = new Vault(root);
     if (this.store.state.settings.signedOut) this.vault.clear();
+    this.terminals = new TerminalManager(this.store, this.tools, executable, () => this.vault.get());
+    this.git = new GitManager(this.store, this.tools);
     this.logs = new Diagnostics(join(root, 'logs'), this.store.state.settings.logsDirectory, () => {
       try {
         return [this.vault.get()];
@@ -227,7 +227,7 @@ export class Service {
   }
   private async yxModels(force: boolean) {
     const cached = this.store.state.provider.yxCatalog;
-    if (cached?.messagesModels && !force && Date.now() - this.catalogFetchedAt < 10 * 60_000) return cached;
+    if (cached?.antigravityAcpModels && !force && Date.now() - this.catalogFetchedAt < 10 * 60_000) return cached;
     if (!this.catalogRequest) {
       this.catalogRequest = fetchYxCatalog()
         .then((catalog) => {
@@ -456,7 +456,6 @@ export class Service {
         const old = this.store.state.provider;
         this.checkModel(p.defaultModel, baseUrl);
         const customModels = p.customModels ?? (baseUrl === old.baseUrl ? old.customModels : undefined);
-        for (const id of p.customModels ?? []) this.checkModel(id, baseUrl);
         const models = [...new Set([...p.models, ...(p.defaultModel ? [p.defaultModel] : [])])]
           .filter((id) => !unsupportedModel({ baseUrl, yxCatalog: old.yxCatalog }, id));
         if (

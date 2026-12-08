@@ -26,6 +26,8 @@ export const workEngines = {
 }>;
 
 export const antigravityInstallUrl = 'https://antigravity.google/docs/getting-started';
+export const DEFAULT_REMOTE_ACP_MODEL = 'gemini-4-neon-acp';
+export const DEFAULT_REMOTE_ACP_ENDPOINT = 'https://yxai.chat/acp/api/sessions';
 
 export function workInstallArgs(engine: WorkEngine, part: 'cli' | 'adapter') {
   const tool = workEngines[engine];

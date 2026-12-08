@@ -1,3 +1,13 @@
+export function workspaceDropPaths(transfer: DataTransfer): string[] {
+  const workspacePath = transfer.getData('application/x-yispace-path');
+  if (workspacePath) return [workspacePath];
+  return Array.from(transfer.files, file => {
+    const path = window.yispace.filePath(file);
+    if (!path) throw new Error('无法获取文件路径，请从资源管理器拖入文件');
+    return path;
+  });
+}
+
 export async function attachmentSources(files: File[]) {
   const sources = [];
   for (const file of files) {

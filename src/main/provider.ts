@@ -77,13 +77,21 @@ export async function fetchYxCatalog(): Promise<YxCatalog> {
   if (!Array.isArray(rows)) throw new ProviderError('protocol', '模型目录格式无效');
   const models = new Map<string, ModelOption>();
   const messages = new Map<string, ModelOption>();
+  const generateContent = new Map<string, ModelOption>();
+  const antigravityAcp = new Map<string, ModelOption>();
+  const byProtocol = new Map([
+    ['responses', models], ['messages', messages],
+    ['generatecontent', generateContent], ['antigravityacp', antigravityAcp],
+  ]);
   const unsupported = new Set<string>();
   for (const row of rows) {
     const id = typeof row?.modelId === 'string' && row.modelId.trim();
-    if (!id || typeof row.modelApiType !== 'string') continue;
-    const protocol = row.modelApiType.trim().toLowerCase();
+    // The public catalog can serialize ModelApiTypeEnum.AntigravityAcp as its numeric value.
+    const apiType = row?.modelApiType === 7 ? 'AntigravityAcp' : row?.modelApiType;
+    if (!id || typeof apiType !== 'string') continue;
+    const protocol = apiType.trim().toLowerCase();
     if (protocol !== 'responses') unsupported.add(id);
-    const catalog = protocol === 'responses' ? models : protocol === 'messages' ? messages : undefined;
+    const catalog = byProtocol.get(protocol);
     if (!catalog || catalog.has(id)) continue;
     catalog.set(id, {
       id,
@@ -96,7 +104,13 @@ export async function fetchYxCatalog(): Promise<YxCatalog> {
   }
   if (rows.length && !models.size && !unsupported.size)
     throw new ProviderError('protocol', '模型目录缺少模型 ID 或协议');
-  return { models: [...models.values()], messagesModels: [...messages.values()], unsupported: [...unsupported].filter((id) => !models.has(id)) };
+  return {
+    models: [...models.values()],
+    messagesModels: [...messages.values()],
+    generateContentModels: [...generateContent.values()],
+    antigravityAcpModels: [...antigravityAcp.values()],
+    unsupported: [...unsupported].filter((id) => !models.has(id)),
+  };
 }
 export async function testProvider(provider: Pick<Provider, 'baseUrl' | 'defaultModel'>, key: string) {
   if (!key) throw new ProviderError('auth', '请填写 API Key');

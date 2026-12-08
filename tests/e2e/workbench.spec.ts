@@ -144,13 +144,13 @@ test('PowerShell Codex terminal, independent session persistence, file tree, Git
       )
       .toContain('fixture default');
     await page.locator('.tree-entry').filter({hasText:'fixture.png'}).dragTo(page.locator('.terminal-surface'));
-    await expect(page.locator('.xterm-rows')).toContainText('Image #1');
+    await expect(page.locator('.xterm-rows')).toContainText('fixture.png');
     await app.evaluate(({clipboard},data)=>{
       clipboard.read=async()=>[{types:['image/png'],getType:async()=>new Blob([Buffer.from(data,'base64')],{type:'image/png'})}] as any;
     },png.toString('base64'));
     await page.locator('.xterm-helper-textarea').focus();
     await page.keyboard.press('Control+v');
-    await expect(page.locator('.xterm-rows')).toContainText('Image #2');
+    await expect(page.locator('.xterm-rows')).toContainText('Image #1');
     await page.keyboard.type('hello fixture', { delay: 60 });
     await page.keyboard.press('Enter');
     const progress = page.locator('.project-session.selected');
@@ -167,7 +167,7 @@ test('PowerShell Codex terminal, independent session persistence, file tree, Git
         { timeout: 30000 },
       )
       .toContain('TERMINAL_FIXTURE_REPLY');
-    expect(receivedImages).toBe(2);
+    expect(receivedImages).toBe(1);
     expect(
       (await page.evaluate((id) => window.yispace.call<any>('terminal.buffer', id), terminalId)).data,
     ).toMatch(/\x1b\[38;5;/);

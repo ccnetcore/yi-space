@@ -256,7 +256,7 @@ export function ComposerModelBar({
   collapsible?: boolean;
   provider: Snapshot['provider'];
   extraModels?: string[];
-  protocol?: 'Messages' | 'Responses' | 'native';
+  protocol?: 'Messages' | 'Responses' | 'native' | 'AntigravityAcp';
   nativeModels?: { value: string; name: string }[];
   effortChoices?: { value: string; name: string }[];
   model?: string;
@@ -272,14 +272,17 @@ export function ComposerModelBar({
   const [browsing, setBrowsing] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
-  const groups: ReturnType<typeof modelChoiceGroups> = protocol === 'native'
-    ? [{ label: 'Antigravity CLI', models: (nativeModels ?? []).map(({ value, name }) => ({ id: value, name })) }]
+  const isAntigravity = protocol === 'native' || protocol === 'AntigravityAcp';
+  const groups = isAntigravity
+    ? modelChoiceGroups(provider, (nativeModels ?? []).map(choice => choice.value), protocol === 'native' ? 'GenerateContent' : 'AntigravityAcp')
     : modelChoiceGroups(provider, [...extraModels, ...(model ? [model] : [])], protocol);
   const levels = effortChoices?.map(c => c.value).filter(v => v !== 'default') ?? sliderLevels;
   const names = effortChoices ? Object.fromEntries(effortChoices.map(c => [c.value, effortNames[c.value as ReasoningEffort] ?? c.name])) : effortNames;
-  const empty = protocol === 'Messages' && !groups.length && <p role="status">
-    {loading ? '正在读取模型库…' : loadError || '模型库中暂无 Messages 模型'}
-  </p>;
+  const catalogStatus = protocol === 'AntigravityAcp' && groups.length && loadError
+    ? <p role="status">刷新失败，当前显示上次的模型列表。重新打开可重试。</p>
+    : protocol !== 'Responses' && !groups.length && <p role="status">
+      {loading ? '正在读取模型库…' : loadError || (isAntigravity ? '暂无匹配模型，可在设置中添加自定义模型 ID' : '模型库中暂无 Messages 模型')}
+    </p>;
   const selected = groups.flatMap((group) => group.models).find((item) => item.id === model);
   const following = follow && !model;
   const caption = selected?.name ?? (following ? '跟随成员' : model || '请选择模型');
@@ -330,11 +333,11 @@ export function ComposerModelBar({
             panelClass="model-picker"
             disabled={disabled || (protocol === 'native' && !nativeModels?.length)}
             onOpen={() => {
-              if (protocol !== 'native' && (protocol === 'Messages' || usesYxCatalog(provider.baseUrl))) {
+              if (protocol !== 'Responses' || usesYxCatalog(provider.baseUrl)) {
                 setLoading(true);
                 setLoadError('');
-                const baseUrl = protocol === 'Messages' ? BUILTIN_PROVIDER_BASE : provider.baseUrl;
-                void window.yispace.call('provider.models', { baseUrl })
+                const baseUrl = protocol === 'Responses' ? provider.baseUrl : BUILTIN_PROVIDER_BASE;
+                void window.yispace.call('provider.models', { baseUrl, force: protocol === 'AntigravityAcp' })
                   .catch(() => setLoadError('读取模型库失败，请重新打开模型选择器重试'))
                   .finally(() => setLoading(false));
               }
@@ -343,7 +346,7 @@ export function ComposerModelBar({
             {(close) => (
               <>
                 {hint}
-                {empty}
+                {catalogStatus}
                 <ModelChoices
                   groups={groups}
                   selected={model}
@@ -371,7 +374,7 @@ export function ComposerModelBar({
       {browsing && createPortal(
         <Modal title="切换模型" className="composer-catalog" onClose={() => setBrowsing(false)}>
           {hint}
-          {empty}
+          {catalogStatus}
           <ModelChoices groups={groups} selected={model} follow={follow} choose={(id) => {
             onModel(id);
             setBrowsing(false);

@@ -28,7 +28,7 @@ import { engineIds, workEngines, type WorkEngine } from '../shared/work-engines'
 import { AcpTag, EngineMark } from './codex-mark';
 
 export type SessionChoice = WorkMode | 'resume' | 'remote';
-const choiceLabels = { terminal: '终端', acp: '桌面端', remote: '远程桌面端', resume: '从终端恢复' } as const;
+const choiceLabels = { terminal: '终端', acp: '桌面端', remote: 'ACP api', resume: '从终端恢复' } as const;
 
 function engineChoiceLabel(engine: WorkEngine) {
   return engine === 'codex' ? 'Codex Cli' : workEngines[engine].name;
@@ -62,7 +62,7 @@ export function SessionMenu({
     menu.current?.querySelector('button')?.focus();
   }, [target]);
   const items = [
-    ['rename', '重命名', Pencil],
+    ['rename', target.record.remoteEndpoint ? '编辑' : '重命名', Pencil],
     ['restart', '重新启动', RotateCcw],
     ['pin', target.record.pinned ? '取消置顶' : '置顶', Pin],
     ['first', '移动至最上', ArrowUpToLine],
@@ -462,7 +462,7 @@ export function ModePicker({
         )))}
         <button onClick={() => choose('remote', 'antigravity')}>
           <span className="mode-card-heading"><EngineMark engine="antigravity" size={28} /><AcpTag remote /></span>
-          <strong>远程桌面端</strong><small>Antigravity CLI</small>
+          <strong>ACP api</strong><small>Antigravity CLI</small>
         </button>
       </div>
     </Modal>

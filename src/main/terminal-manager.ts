@@ -2,7 +2,7 @@ import { WorkAcp, installWorkTool, inspectAcp } from './work-acp';
 import { RemoteWorkAcp, remoteEndpoint } from './remote-work-acp';
 import { RemoteAcpHistory } from './remote-acp-history';
 import { safeStorage } from 'electron';
-import { engineIds, workEngines, type WorkEngine } from '../shared/work-engines';
+import { DEFAULT_REMOTE_ACP_MODEL, engineIds, workEngines, type WorkEngine } from '../shared/work-engines';
 import { workRuntimes } from './work-engine-runtime';
 import type { WorkMode } from '../shared/workbench';
 import { EventEmitter } from 'node:events';
@@ -18,7 +18,7 @@ import { LocalTools, directory, psQuote } from './local-tools';
 import { parseTerminalArguments } from '../shared/terminal-command';
 import { TerminalConfig } from './terminal-config';
 import { reasoningEfforts } from '../shared/reasoning';
-import { unsupportedModel } from '../shared/model-catalog';
+import { unsupportedModel, usesYxCatalog } from '../shared/model-catalog';
 import { compareListOrder, moveListEntry } from '../shared/list-order';
 import type {
   TerminalRecord,
@@ -29,6 +29,10 @@ import type {
 } from '../shared/workbench';
 
 const ID = z.string().min(1).max(150);
+
+function remoteKeyFile(slot?: TerminalRecord['remoteKeySlot']) {
+  return slot === 'alternate' ? 'remote-key-alt.bin' : 'remote-key.bin';
+}
 
 type Live = {
   pty: IPty;
@@ -69,6 +73,7 @@ export class TerminalManager extends EventEmitter {
     private store: Store,
     private tools: LocalTools,
     private runtimeExecutable = '',
+    private getProviderKey?: () => string,
   ) {
     super();
     this.config = new TerminalConfig(() => this.tools.env());
@@ -124,6 +129,13 @@ export class TerminalManager extends EventEmitter {
     const record = this.store.state.terminals.find((t) => t.id === key);
     if (!record) throw new Error('终端记录不存在');
     return record;
+  }
+  private yiKeyForEndpoint(endpoint: string) {
+    if (!usesYxCatalog(endpoint)) throw new Error('自定义服务器请手动填写该服务器的 API Key');
+    const { provider, settings } = this.store.state;
+    const key = !settings.signedOut && usesYxCatalog(provider.baseUrl) && provider.hasKey && this.getProviderKey?.();
+    if (!key) throw new Error('当前没有可用的意心 Ai 密钥，请先登录或手动填写 API Key');
+    return key;
   }
   private moveSession(id: string, position: 'first' | 'last' | 'pin') {
     const record = this.record(id);
@@ -352,7 +364,7 @@ export class TerminalManager extends EventEmitter {
     if (key && [
       'terminal.open', 'terminal.acp.open', 'terminal.acp.configure', 'terminal.acp.send',
       'terminal.acp.sendQueuedNow', 'terminal.acp.resumeQueue', 'terminal.acp.clearQueue', 'terminal.switch', 'terminal.restart',
-      'terminal.stop', 'terminal.delete', 'terminal.save', 'terminal.project.delete', 'terminal.acp.stopTurns',
+      'terminal.stop', 'terminal.delete', 'terminal.save', 'terminal.session.edit', 'terminal.project.delete', 'terminal.acp.stopTurns',
     ].includes(method)) {
       const previous = this.transitions.get(key);
       const operation = (previous ?? Promise.resolve()).catch(() => {}).then(async () => {
@@ -399,9 +411,16 @@ export class TerminalManager extends EventEmitter {
     const environment = record.remoteEndpoint ? {} : workRuntimes[record.engine].acpEnvironment(record, this.tools.env(), dbDir);
     let remote: RemoteWorkAcp | undefined;
     if (record.remoteEndpoint) {
-      const credentials = JSON.parse(safeStorage.decryptString(await readFile(join(dbDir, 'remote-key.bin'))));
-      if (credentials.endpoint !== record.remoteEndpoint) throw new Error('会话地址与保存的密钥不匹配');
-      remote = new RemoteWorkAcp(credentials.endpoint, credentials.apiKey, record.workspace, this.runtimeExecutable);
+      let apiKey: string;
+      if (record.remoteUseYiKey) {
+        apiKey = this.yiKeyForEndpoint(record.remoteEndpoint);
+      } else {
+        const credentials = JSON.parse(safeStorage.decryptString(await readFile(join(dbDir, remoteKeyFile(record.remoteKeySlot)))));
+        if (credentials.endpoint !== record.remoteEndpoint) throw new Error('会话地址与保存的密钥不匹配');
+        apiKey = credentials.apiKey;
+      }
+      remote = new RemoteWorkAcp(record.remoteEndpoint, apiKey, record.workspace, this.runtimeExecutable,
+        record.acpModel?.trim() || record.remoteDefaultModel || DEFAULT_REMOTE_ACP_MODEL);
     }
     let previousTurn = 'idle';
     let connected = false;
@@ -476,12 +495,12 @@ export class TerminalManager extends EventEmitter {
     // Codex writes its SQLite indexes here. Leave unrelated files and subdirectories intact.
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       if (entry.isFile() && (/\.sqlite(?:-wal|-shm|-journal)?$/i.test(entry.name) ||
-        entry.name === 'agy-terminal.log' || entry.name === 'remote-key.bin' || entry.name === 'history.sqlite-journal' || /^claude-(?:hooks|signal-[\da-f-]{36})\.json$/i.test(entry.name)))
+        entry.name === 'agy-terminal.log' || entry.name === 'remote-key.bin' || entry.name === 'remote-key-alt.bin' || entry.name === 'history.sqlite-journal' || /^claude-(?:hooks|signal-[\da-f-]{36})\.json$/i.test(entry.name)))
         await rm(join(dir, entry.name), { force: true });
     }
     if (!(await readdir(dir)).length) await rmdir(dir);
   }
-  private async saveRecord(raw: unknown, openProjectId?: string, remote?: {endpoint:string; apiKey:string}) {
+  private async saveRecord(raw: unknown, openProjectId?: string, remote?: {endpoint:string; apiKey?:string; useYiKey?:boolean; modelId:string}) {
     const p = z
       .object({
         id: ID.optional(),
@@ -526,22 +545,29 @@ export class TerminalManager extends EventEmitter {
     if (old && p.mode && (old.mode ?? 'terminal') !== p.mode) throw new Error('请通过模式切换操作修改');
     const key = old?.id ?? id();
     const mode: WorkMode = old?.mode ?? p.mode ?? 'terminal';
+    const remoteSettings = remote ? { remoteEndpoint: remote.endpoint, remoteDefaultModel: remote.modelId, acpModel: remote.modelId, remoteUseYiKey: remote.useYiKey || undefined } : undefined;
     let sessionId = (p.sessionId ?? old?.sessionId)?.toLowerCase();
     this.assertSessionOwner(key, sessionId);
     try {
       if (remote) {
         if (p.engine !== 'antigravity' || mode !== 'acp' || old) throw new Error('远程桌面端仅支持新建 Antigravity ACP 会话');
-        if (!safeStorage.isEncryptionAvailable()) throw new Error('系统凭据存储不可用');
-        const dir = join(this.store.root, 'terminal-state', key);
-        mkdirSync(dir, { recursive:true });
-        await writeFile(join(dir, 'remote-key.bin'), safeStorage.encryptString(JSON.stringify(remote)), {flag:'wx',mode:0o600});
+        if (!remote.useYiKey) {
+          if (!remote.apiKey) throw new Error('请填写 API Key 或选择使用意心 Ai 密钥');
+          if (!safeStorage.isEncryptionAvailable()) throw new Error('系统凭据存储不可用');
+          const dir = join(this.store.root, 'terminal-state', key);
+          mkdirSync(dir, { recursive:true });
+          await writeFile(join(dir, 'remote-key.bin'), safeStorage.encryptString(JSON.stringify({ endpoint: remote.endpoint, apiKey: remote.apiKey })), {flag:'wx',mode:0o600});
+        }
       }
       // A fresh project tab opens its adapter from the workspace after the tab is visible.
       if (mode === 'acp' && !old && (!openProjectId || sessionId || remote)) {
         if (sessionId) this.openingSessions.set(sessionId, key);
         if (!remote) await this.requireAcp(p.engine);
-        const pending = { ...p, remoteEndpoint:remote?.endpoint, sessionId, id: key, mode, workspace, createdAt: Date.now(), updatedAt: Date.now() };
+        const pending = { ...p, ...remoteSettings, sessionId, id: key, mode, workspace, createdAt: Date.now(), updatedAt: Date.now() };
         const opened = await this.connectAcp(pending);
+        if (remoteSettings) {
+          remoteSettings.acpModel = opened.state.options?.find(option => option.kind === 'model')?.value || remoteSettings.acpModel;
+        }
         if (p.engine === 'antigravity') sessionId = opened.sessionId;
       }
       const updated = this.store.mutate((s) => {
@@ -558,7 +584,7 @@ export class TerminalManager extends EventEmitter {
         const record: TerminalRecord = {
           ...old,
           ...p,
-          ...(remote ? {remoteEndpoint:remote.endpoint} : {}),
+          ...remoteSettings,
           id: key, mode, name, projectId: project.id,
           listOrder: old?.listOrder ?? Math.max(-1, ...siblings.map(t => t.listOrder ?? -1)) + 1,
           workspace,
@@ -649,6 +675,16 @@ export class TerminalManager extends EventEmitter {
         const kind = option?.kind ?? (Object.hasOwn(kinds, p.configId) ? kinds[p.configId as keyof typeof kinds] : undefined);
         if (!kind) throw new Error('适配器未提供此选项');
         const record = this.record(p.id);
+        if (record.remoteEndpoint) {
+          if (kind !== 'model') throw new Error('远程 ACP 接口未提供思考等级配置');
+          if (!await session.tryConfigure('model', p.value)) throw new Error('远程服务未接受此模型 ID');
+          this.store.mutate(s => {
+            const entry = s.terminals.find(t => t.id === record.id)!;
+            entry.remoteDefaultModel ??= entry.acpModel || DEFAULT_REMOTE_ACP_MODEL;
+            entry.acpModel = p.value;
+          });
+          return session.state;
+        }
         const protocol = workEngines[record.engine].protocol;
         if (protocol === 'native') {
           if (!option?.choices.some(choice => choice.value === p.value))
@@ -701,9 +737,60 @@ export class TerminalManager extends EventEmitter {
         return true;
       }
       case 'terminal.session.rename': {
-        const p = z.object({id: ID, name: z.string().trim().min(1).max(80)}).parse(raw);
-        this.record(p.id);
+        const p = z.object({ id: ID, name: z.string().trim().min(1).max(80) }).parse(raw);
+        if (this.record(p.id).remoteEndpoint) throw new Error('请使用 ACP api 会话的编辑菜单');
         this.store.mutate(s => { s.terminals.find(t => t.id === p.id)!.name = p.name; });
+        return true;
+      }
+      case 'terminal.session.edit': {
+        const p = z.object({
+          id: ID, name: z.string().trim().min(1).max(80), apiKey: z.string().trim().min(1).max(4000).optional(),
+          useYiKey: z.boolean().optional(),
+          endpoint: z.string().trim().max(4000).transform(remoteEndpoint).optional(),
+          modelId: z.string().trim().min(1).max(1024).optional(),
+        }).parse(raw);
+        const record = this.record(p.id);
+        if (!record.remoteEndpoint) throw new Error('请选择 ACP api 会话');
+        const endpoint = p.endpoint ?? record.remoteEndpoint;
+        const defaultModel = record.remoteDefaultModel ?? record.acpModel ?? DEFAULT_REMOTE_ACP_MODEL;
+        const modelChanged = p.modelId !== undefined && p.modelId !== defaultModel;
+        const useYiKey = p.useYiKey ?? (!p.apiKey && !!record.remoteUseYiKey);
+        const credentialsChanged = endpoint !== record.remoteEndpoint || !!p.apiKey || useYiKey !== !!record.remoteUseYiKey;
+        if (credentialsChanged || modelChanged) {
+          const session = this.acp.get(p.id);
+          if (session?.state.working || session?.state.queued.length) throw new Error('请在当前任务和队列结束后更改连接配置');
+        }
+        let slot = record.remoteKeySlot;
+        const dir = join(this.store.root, 'terminal-state', p.id);
+        if (credentialsChanged && useYiKey) {
+          this.yiKeyForEndpoint(endpoint);
+          slot = undefined;
+        } else if (credentialsChanged) {
+          if (!safeStorage.isEncryptionAvailable()) throw new Error('系统凭据存储不可用');
+          let apiKey = p.apiKey;
+          if (!apiKey) {
+            if (record.remoteUseYiKey) throw new Error('请填写 API Key');
+            if (new URL(endpoint).origin !== new URL(record.remoteEndpoint).origin)
+              throw new Error('更换服务器时，请填写该服务器的 API Key');
+            const saved = JSON.parse(safeStorage.decryptString(await readFile(join(dir, remoteKeyFile(slot)))));
+            if (saved.endpoint !== record.remoteEndpoint || !saved.apiKey) throw new Error('请重新填写 API Key');
+            apiKey = saved.apiKey;
+          }
+          // Write to the inactive slot first. The DB commit selects the endpoint and its matching key together.
+          slot = slot === 'alternate' ? undefined : 'alternate';
+          await writeFile(join(dir, remoteKeyFile(slot)), safeStorage.encryptString(JSON.stringify({ endpoint, apiKey })), { mode: 0o600 });
+        }
+        if (credentialsChanged || modelChanged) await this.closeAcp(p.id);
+        this.store.mutate(s => {
+          const entry = s.terminals.find(t => t.id === p.id)!;
+          entry.name = p.name;
+          entry.remoteEndpoint = endpoint;
+          entry.remoteDefaultModel = p.modelId ?? defaultModel;
+          entry.remoteUseYiKey = useYiKey || undefined;
+          entry.remoteKeySlot = slot;
+          if (modelChanged) entry.acpModel = p.modelId;
+        });
+        if (credentialsChanged && !record.remoteUseYiKey) await rm(join(dir, remoteKeyFile(record.remoteKeySlot)), { force:true }).catch(() => {});
         return true;
       }
       case 'terminal.acp.sendQueuedNow': {
@@ -909,7 +996,12 @@ export class TerminalManager extends EventEmitter {
       }
       case 'terminal.session.create': {
         const p = z.object({ projectId: ID, engine: z.enum(engineIds).default('codex'), mode: z.enum(['terminal','acp']), sessionId: z.string().trim().regex(UUID, '会话 ID 格式无效，请填写会话的 UUID').optional(),
-          remote:z.object({endpoint:z.string().trim().max(4000).transform(remoteEndpoint),apiKey:z.string().trim().min(1).max(4000)}).optional() }).parse(raw);
+          remote:z.object({
+            endpoint:z.string().trim().max(4000).transform(remoteEndpoint),
+            apiKey:z.string().trim().min(1).max(4000).optional(),
+            useYiKey:z.boolean().optional(),
+            modelId:z.string().trim().min(1, '请输入模型 ID').max(1024).default(DEFAULT_REMOTE_ACP_MODEL),
+          }).optional() }).parse(raw);
         const project = this.store.state.terminalProjects.find(project => project.id === p.projectId);
         if (!project) throw new Error('项目不存在');
         return this.saveRecord({ name: workEngines[p.engine].name, engine: p.engine, mode: p.mode, sessionId: p.sessionId, workspace: project.workspace }, project.id, p.remote);

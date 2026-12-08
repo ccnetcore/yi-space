@@ -444,7 +444,9 @@ test('Work checks ACP before switching and keeps one session through both views'
       .locator('.tree-entry')
       .filter({ hasText: 'fixture.txt' })
       .dragTo(page.getByLabel('ACP 编程指令'));
-    await expect(page.getByLabel('移除附件 fixture.txt')).toBeVisible();
+    const droppedPath = `"${join(dir, 'fixture.txt')}"`;
+    await expect(input).toHaveValue('检查工作区 ' + droppedPath + ' ');
+    await expect(page.getByLabel('移除附件 fixture.txt')).toHaveCount(0);
     const pasteScreenshot = () => input.evaluate((el) => {
       const clip = new DataTransfer();
       const bytes = Uint8Array.from(
@@ -522,7 +524,7 @@ test('Work checks ACP before switching and keeps one session through both views'
       expect.objectContaining({ type: 'image', mimeType: 'image/png', data: expect.any(String) }),
     );
     expect(blocks).toContainEqual(
-      expect.objectContaining({ type: 'text', text: expect.stringContaining('context proof') }),
+      expect.objectContaining({ type: 'text', text: expect.stringContaining(droppedPath) }),
     );
     await expect(page.locator('.project-session.selected').getByRole('img', { name: '进行中' })).toBeVisible();
     await finishTool('check');
@@ -597,14 +599,14 @@ test('Work checks ACP before switching and keeps one session through both views'
     await expect(queue).toBeHidden();
     await second.click();
     await queue.locator('summary').click();
-    await expect(queue.getByRole('listitem').locator('span')).toHaveText(['第二条指令\n📎 fixture.txt', '第三条指令']);
+    await expect(queue.getByRole('listitem').locator('span')).toHaveText(['第二条指令 ' + droppedPath, '第三条指令']);
     await finishTool('read');
     await finishTool('check');
-    await expect(page.locator('.acp-user').last()).toHaveText('第二条指令\n📎 fixture.txt');
+    await expect(page.locator('.acp-user').last()).toHaveText('第二条指令 ' + droppedPath);
     await expect(queue.locator('summary')).toHaveText('待执行 · 1 条指令');
     await waitForTool('read');
     expect(JSON.parse(readFileSync(join(dir, 'prompt.json'), 'utf8'))).toContainEqual(
-      expect.objectContaining({ type: 'text', text: expect.stringContaining('context proof') }),
+      expect.objectContaining({ type: 'text', text: expect.stringContaining(droppedPath) }),
     );
 
     await page.getByRole('button', { name: '停止生成' }).click();
@@ -645,11 +647,11 @@ test('Work checks ACP before switching and keeps one session through both views'
     await queue.locator('summary').click();
     const withFile = rows.filter({ hasText: 'fixture.txt' });
     await sendNow(withFile);
-    await expect(page.locator('.acp-user').last()).toHaveText('同名指令\n📎 fixture.txt');
+    await expect(page.locator('.acp-user').last()).toHaveText('同名指令 ' + droppedPath);
     await expect(rows.locator('span')).toHaveText(['同名指令', '保留原顺序']);
     await waitForTool('read');
     expect(JSON.parse(readFileSync(join(dir, 'prompt.json'), 'utf8'))).toContainEqual(
-      expect.objectContaining({ type: 'text', text: expect.stringContaining('context proof') }),
+      expect.objectContaining({ type: 'text', text: expect.stringContaining(droppedPath) }),
     );
     await finishPrompt();
     await expect(page.locator('.acp-user').last()).toHaveText('同名指令');

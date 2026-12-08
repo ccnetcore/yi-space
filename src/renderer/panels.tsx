@@ -67,10 +67,8 @@ export function ProviderForm({
   const official = usesYxCatalog(base);
   const sameBase = base.replace(/\/+$/, '') === p.baseUrl;
   const catalogIds = new Set(official ? p.yxCatalog?.models.map((item) => item.id) : []);
-  const excluded = new Set(official ? p.yxCatalog?.unsupported : []);
   const savedCustom = sameBase
     ? (p.customModels ?? p.models.filter((id) => (!official || id !== BUILTIN_DEFAULT_MODEL) && !catalogIds.has(id)))
-        .filter((id) => !excluded.has(id))
     : [];
   const customText = customDraft ?? savedCustom.join('\n');
   const customIds = [...new Set(customText.split('\n').map((id) => id.trim()).filter(Boolean))];
@@ -244,7 +242,7 @@ export function ProviderForm({
           <textarea
             rows={3}
             value={customText}
-            placeholder="填写支持 Responses 的模型 ID"
+            placeholder="每行填写一个模型 ID"
             onChange={(e) => setCustomDraft(e.target.value)}
           />
         </label>

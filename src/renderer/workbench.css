@@ -177,6 +177,13 @@
   gap: 8px;
   min-width: 0;
 }
+.remote-connection-field {
+  display: grid;
+  gap: 8px;
+}
+.remote-connection-field .path-picker {
+  align-items: center;
+}
 .path-picker input {
   flex: 1;
   min-width: 0;

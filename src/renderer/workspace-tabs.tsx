@@ -199,7 +199,7 @@ export function WorkspaceTabs({
                 rename(tabs[index]);
               }}
             >
-              重命名
+              {tabs[index].record?.remoteEndpoint ? '编辑' : '重命名'}
             </button>
             {tabs.length > 1 && (['right', 'bottom'] as const).map(side => (
               <button key={side} role="menuitem" onClick={() => {

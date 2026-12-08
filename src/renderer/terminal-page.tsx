@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -19,8 +19,9 @@ import {
   Copy,
   ClipboardPaste,
   TextSelect,
+  Pencil,
 } from 'lucide-react';
-import { workEngines, type WorkEngine } from '../shared/work-engines';
+import { DEFAULT_REMOTE_ACP_ENDPOINT, DEFAULT_REMOTE_ACP_MODEL, workEngines, type WorkEngine } from '../shared/work-engines';
 import type { Snapshot } from '../shared/types';
 import type {
   TerminalRecord,
@@ -52,10 +53,10 @@ import { FilePreview } from './workspace-preview';
 import { WorkspaceFileIcon } from './workspace-file-icon';
 import { TerminalConfigPanel } from './terminal-config-panel';
 import { compareListOrder } from '../shared/list-order';
+import { usesYxCatalog } from '../shared/model-catalog';
 import { AcpSetup, AcpWorkspace } from './work-acp';
 import { ChatDraftEntry } from './chat-drafts';
-import { attachmentSources } from './attachment-sources';
-import type { Attachment } from '../shared/types';
+import { workspaceDropPaths } from './attachment-sources';
 import './terminal-projects.css';
 
 function Tree({
@@ -303,7 +304,6 @@ function TreeBranch({
             aria-expanded={e.directory ? expanded.includes(e.path) : undefined}
             onDragStart={(event) => {
               event.dataTransfer.setData('application/x-yispace-path', e.path);
-              if (e.directory) event.dataTransfer.setData('application/x-yispace-directory', 'true');
               event.dataTransfer.setData('text/plain', e.path);
               event.dataTransfer.effectAllowed = 'copy';
             }}
@@ -571,22 +571,15 @@ function TerminalView({
   const drop = async (event: React.DragEvent) => {
     event.preventDefault();
     event.stopPropagation();
-    const tree = event.dataTransfer.getData('application/x-yispace-path');
     const target = terminal.current;
     if (!target) return;
     try {
-      const files = Array.from(event.dataTransfer.files);
-      const paths = tree ? [tree] : files.map((f) => window.yispace.filePath(f));
-      if (paths.some((path) => !path)) {
-        const saved = await window.yispace.call<Attachment[]>(
-          'attachment.import',
-          await attachmentSources(files),
-        );
-        await pastePaths(
-          target,
-          saved.map((a) => a.path),
-        );
-      } else if (paths.length) await pastePaths(target, paths);
+      const paths = workspaceDropPaths(event.dataTransfer);
+      if (!paths.length) return;
+      const text = await window.yispace.call<string>('terminal.paths', paths);
+      if (target !== terminal.current) return;
+      target.paste(text);
+      target.focus();
     } catch (e) {
       report(String(e));
     }
@@ -736,6 +729,59 @@ function TerminalView({
   );
 }
 
+function RemoteConnectionField({ name, initialValue, saving, onChange }: {
+  name: 'endpoint' | 'modelId'; initialValue: string; saving: boolean; onChange?: (value: string) => void;
+}) {
+  const id = useId();
+  const [editing, setEditing] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const label = name === 'endpoint' ? '完整请求路径' : '默认模型 ID';
+  useEffect(() => { if (editing) input.current?.focus(); }, [editing]);
+  return <div className="remote-connection-field">
+    <label htmlFor={id}>{label}</label>
+    <div className="path-picker">
+      <input id={id} ref={input} name={name} required type={name === 'endpoint' ? 'url' : 'text'}
+        spellCheck={false} maxLength={name === 'endpoint' ? 4000 : 1024} defaultValue={initialValue} disabled={!editing || saving}
+        onChange={e => onChange?.(e.target.value)} />
+      <IconButton title={'编辑' + label} disabled={editing || saving} onClick={() => setEditing(true)}><Pencil size={15} /></IconButton>
+    </div>
+  </div>;
+}
+
+function RemoteConnectionCredentials({ record, provider, saving }: {
+  record?: TerminalRecord; provider: Snapshot['provider']; saving: boolean;
+}) {
+  const initialEndpoint = record?.remoteEndpoint ?? DEFAULT_REMOTE_ACP_ENDPOINT;
+  const [endpoint, setEndpoint] = useState(initialEndpoint);
+  const [useYiKey, setUseYiKey] = useState(!!record?.remoteUseYiKey);
+  const keyInput = useId();
+  const official = usesYxCatalog(endpoint);
+  const available = usesYxCatalog(provider.baseUrl) && provider.hasKey;
+  const hint = !official ? '自定义服务器请手动填写 API Key'
+    : !available ? '当前没有已配置的意心 Ai 密钥' : '使用当前登录的意心 Ai 密钥';
+  return <>
+    <RemoteConnectionField name="endpoint" initialValue={initialEndpoint} saving={saving} onChange={value => {
+      setEndpoint(value);
+      if (!usesYxCatalog(value)) setUseYiKey(false);
+    }} />
+    <div className="remote-connection-field">
+      <label htmlFor={keyInput}>API Key</label>
+      <div className="path-picker">
+        {useYiKey ? <>
+          <input id={keyInput} readOnly value="" placeholder="已选择当前意心 Ai 密钥" />
+          <input type="hidden" name="useYiKey" value="true" />
+        </> : <input id={keyInput} name="apiKey" type="password" maxLength={4000} autoComplete="new-password"
+          autoFocus={!record} required={!record || record.remoteUseYiKey} disabled={saving}
+          placeholder={record && !record.remoteUseYiKey ? '留空保留当前密钥' : '输入 API Key'} />}
+        <button type="button" aria-pressed={useYiKey} disabled={saving || (!useYiKey && (!available || !official))}
+          title={useYiKey ? '切换为手动填写 API Key' : hint} onClick={() => setUseYiKey(!useYiKey)}>
+          {useYiKey ? '手动填写' : '使用意心 Ai 密钥'}
+        </button>
+      </div>
+    </div>
+  </>;
+}
+
 export function TerminalPage({ state, act, active, target }: { state: Snapshot; act: Act; active: boolean; target?: { id: string } }) {
   const list = useSavedPanelWidth(state.settings, act, 'terminalList', 230);
   const tree = useSavedPanelWidth(state.settings, act, 'terminalTree', 230, {
@@ -745,7 +791,10 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
   });
   const [revealCount, setRevealCount] = useState(0);
   const [sessionMenu, setSessionMenu] = useState<SessionMenuTarget>();
-  const [renaming, setRenaming] = useState<{ id: string; document?: boolean }>();
+  const [renaming, setRenaming] = useState<{ id: string; document?: boolean; remoteEndpoint?: string }>();
+  const editingRecord = renaming?.remoteEndpoint ? state.terminals.find(t => t.id === renaming.id) : undefined;
+  const editingDefaultModel = editingRecord?.remoteDefaultModel ?? editingRecord?.acpModel ?? DEFAULT_REMOTE_ACP_MODEL;
+  const [savingEdit, setSavingEdit] = useState(false);
   const [name, setName] = useState('');
   const showMenu = (e: React.MouseEvent, record: TerminalRecord) => {
     e.preventDefault();
@@ -891,7 +940,7 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
     if (session) openTab(session);
   }, [target]);
   async function createSession(project: TerminalProject, mode: WorkMode, engine: WorkEngine, sessionId?: string,
-    remote?: {endpoint:string;apiKey:string}) {
+    remote?: {endpoint:string;apiKey?:string;useYiKey?:boolean;modelId:string}) {
     setChecking(true);
     try {
       const record = await window.yispace.call<TerminalRecord>('terminal.session.create', {
@@ -1039,7 +1088,7 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
             deleteSession={target => setConfirm({ action: 'delete', target })}
             rename={tab => {
               setName(tab.document?.label ?? tab.label);
-              setRenaming({ id: tab.key, document: !!tab.document });
+              setRenaming({ id: tab.key, document: !!tab.document, remoteEndpoint: tab.record?.remoteEndpoint });
             }}
             reorderSessions={(id, targetId) => void act('terminal.tab', { action: 'move', id, targetId })}
             sessionId={tab => (tab?.record ?? state.terminals.find(t => t.id === tab?.document?.owner))?.sessionId}
@@ -1125,7 +1174,7 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
         {!activeDocument && record && (
           <footer className="session-actions">
             <div className="session-modes" role="group" aria-label="会话模式">
-              {record.remoteEndpoint ? <small>远程桌面端</small> : workEngines[record.engine].switchModes ? (['terminal', 'acp'] as const).map((mode) => (
+              {record.remoteEndpoint ? <small>ACP api</small> : workEngines[record.engine].switchModes ? (['terminal', 'acp'] as const).map((mode) => (
                 <button
                   key={mode}
                   disabled={checking}
@@ -1181,12 +1230,28 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
         />
       )}
       {renaming && (
-        <Modal title={renaming.document ? '重命名标签' : '重命名会话'} onClose={() => setRenaming(undefined)}>
+        <Modal title={renaming.remoteEndpoint ? '编辑 ACP api' : renaming.document ? '重命名标签' : '重命名会话'} onClose={() => { if (!savingEdit) setRenaming(undefined); }}>
           <form
             className="workbench-form"
             onSubmit={async (e) => {
               e.preventDefault();
-              if (renaming.document) {
+              if (savingEdit) return;
+              if (renaming.remoteEndpoint) {
+                const data = new FormData(e.currentTarget);
+                const apiKey = String(data.get('apiKey') ?? '').trim() || undefined;
+                const useYiKey = data.has('useYiKey');
+                const endpoint = String(data.get('endpoint') ?? renaming.remoteEndpoint).trim();
+                const modelId = String(data.get('modelId') ?? editingDefaultModel).trim();
+                setSavingEdit(true);
+                try {
+                  if (await act('terminal.session.edit', { id: renaming.id, name, apiKey, useYiKey, endpoint, modelId })) {
+                    if (apiKey || useYiKey !== !!editingRecord?.remoteUseYiKey || endpoint !== renaming.remoteEndpoint || modelId !== editingDefaultModel) reconnectView(renaming.id);
+                    setRenaming(undefined);
+                  }
+                } finally {
+                  setSavingEdit(false);
+                }
+              } else if (renaming.document) {
                 setOpenDocuments((old) =>
                   old.map((t) => (t.key === renaming.id ? { ...t, label: name.trim() } : t)),
                 );
@@ -1205,7 +1270,11 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
                 onChange={(e) => setName(e.target.value)}
               />
             </label>
-            <button className="primary" disabled={!name.trim()}>
+            {renaming.remoteEndpoint && <>
+              <RemoteConnectionCredentials key={renaming.id} record={editingRecord} provider={state.provider} saving={savingEdit} />
+              <RemoteConnectionField name="modelId" initialValue={editingDefaultModel} saving={savingEdit} />
+            </>}
+            <button className="primary" disabled={savingEdit || !name.trim()}>
               保存
             </button>
           </form>
@@ -1230,19 +1299,20 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
         />
       )}
       {remoteProject && (
-        <Modal title="连接远程桌面端" onClose={() => { if (!checking) setRemoteProject(undefined); }}>
+        <Modal title="连接 ACP api" onClose={() => { if (!checking) setRemoteProject(undefined); }}>
           <form className="workbench-form" onSubmit={e => {
             e.preventDefault();
             if (checking) return;
             const data = new FormData(e.currentTarget);
             setRemoteError('');
             void createSession(remoteProject, 'acp', 'antigravity', undefined, {
-              endpoint: String(data.get('endpoint')).trim(), apiKey: String(data.get('apiKey')).trim(),
+              endpoint: String(data.get('endpoint') ?? DEFAULT_REMOTE_ACP_ENDPOINT).trim(),
+              apiKey: String(data.get('apiKey') ?? '').trim() || undefined, useYiKey: data.has('useYiKey'),
+              modelId: String(data.get('modelId') ?? DEFAULT_REMOTE_ACP_MODEL).trim(),
             });
           }}>
-            <label>完整请求路径<input autoFocus required type="url" name="endpoint" spellCheck={false}
-              placeholder="https://example.com/api/sessions" disabled={checking} /></label>
-            <label>API Key<input required type="password" name="apiKey" autoComplete="off" disabled={checking} /></label>
+            <RemoteConnectionCredentials provider={state.provider} saving={checking} />
+            <RemoteConnectionField name="modelId" initialValue={DEFAULT_REMOTE_ACP_MODEL} saving={checking} />
             {remoteError && <p role="alert">{remoteError}</p>}
             <button className="primary" disabled={checking}>{checking ? '正在连接…' : '连接并打开'}</button>
           </form>

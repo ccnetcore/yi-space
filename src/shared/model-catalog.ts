@@ -12,6 +12,8 @@ export interface ModelOption {
 export interface YxCatalog {
   models: ModelOption[];
   messagesModels?: ModelOption[];
+  generateContentModels?: ModelOption[];
+  antigravityAcpModels?: ModelOption[];
   unsupported: string[];
 }
 
@@ -46,7 +48,19 @@ export function modelChoices(provider: Provider, extra: string[] = []): ModelOpt
   return [...choices.values()];
 }
 
-export function modelChoiceGroups(provider: Provider, extra: string[] = [], protocol: 'Responses' | 'Messages' = 'Responses') {
+export function modelChoiceGroups(provider: Provider, extra: string[] = [], protocol: 'Responses' | 'Messages' | 'GenerateContent' | 'AntigravityAcp' = 'Responses'): { label: string; models: ModelOption[] }[] {
+  if (protocol === 'GenerateContent' || protocol === 'AntigravityAcp') {
+    const available = new Set(extra);
+    const remote = protocol === 'AntigravityAcp';
+    const models = remote ? provider.yxCatalog?.antigravityAcpModels ?? []
+      : (provider.yxCatalog?.generateContentModels ?? []).filter(m => available.has(m.id));
+    const listed = new Set(models.map(m => m.id));
+    const custom = [...new Set(provider.customModels)].filter(id => (remote || available.has(id)) && !listed.has(id));
+    return [
+      { label: '意心Ai模型库', models },
+      { label: '自定义模型', models: custom.map(id => ({ id, name: id })) },
+    ].filter(group => group.models.length);
+  }
   if (protocol === 'Messages') {
     const models = provider.yxCatalog?.messagesModels ?? [];
     return models.length ? [{ label: '意心Ai模型库', models }] : [];

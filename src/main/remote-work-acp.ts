@@ -38,7 +38,7 @@ export function remoteEndpoint(value: string) {
     url.hash ||
     url.pathname === '/'
   )
-    throw new Error('请输入包含会话路径的 HTTP(S) 地址，例如 http://127.0.0.1:8787/api/sessions');
+    throw new Error('请输入包含会话路径的 HTTP(S) 地址，例如 http://127.0.0.1:8787/acp/api/sessions');
   return url.href.replace(/\/+$/, '');
 }
 
@@ -83,6 +83,7 @@ export class RemoteWorkAcp {
     private apiKey: string,
     private workspace: string,
     private runtime: string,
+    private currentModelId: string,
   ) {}
   private async request(path: string, body?: unknown, signal = AbortSignal.timeout(45000), method = 'POST') {
     const res = await fetch(this.endpoint + path, {
@@ -101,27 +102,46 @@ export class RemoteWorkAcp {
         res.status,
         res.status === 401
           ? 'API Key 无效，请检查此远程服务的密钥'
-          : String(error?.error ?? '远程 ACP 请求失败') + ' (HTTP ' + res.status + ')',
+          : String(error?.error?.message ?? error?.error ?? '远程 ACP 请求失败') + ' (HTTP ' + res.status + ')',
       );
     }
     return res;
   }
   async open() {
     const res = await this.request('', {
+      modelId: this.currentModelId,
       clientEnv: { os: process.platform, shell: 'powershell', cwd: this.workspace },
       tools: LOCAL_TOOL_DEFINITIONS,
     });
     const data = await res.json();
     if (data.historyStorage !== 'client') throw new Error('请将远程 ACP 服务端更新到支持本地聊天记录的版本。');
     const info = sessionInfo.parse(data);
+    const modelId = this.currentModelId;
+    if ((info.currentModelId || info.models.length) && info.currentModelId !== modelId) {
+      // Some self-hosted servers apply the model only through /model after creation.
+      try {
+        const applied = await this.request('/' + info.sessionId + '/model', { modelId });
+        const state = modelState.parse(await applied.json());
+        if (state.currentModelId !== modelId) throw new Error('远程 ACP 未恢复此前使用的模型 ' + modelId);
+        Object.assign(info, state);
+      } catch (error) {
+        await this.request('/' + info.sessionId, undefined, AbortSignal.timeout(3000), 'DELETE')
+          .then(r => r.body?.cancel()).catch(() => {});
+        throw error;
+      }
+    }
     this.id = info.sessionId;
+    this.currentModelId = info.currentModelId ?? modelId;
     this.needsContext = true;
     return info;
   }
   async configure(modelId: string) {
-    return modelState.parse(
+    const state = modelState.parse(
       await (await this.sessionRequest('model', { modelId }, AbortSignal.timeout(45000))).json(),
     );
+    if (state.currentModelId !== modelId) throw new Error('远程 ACP 未切换至所选模型 ' + modelId);
+    this.currentModelId = modelId;
+    return state;
   }
   private async sessionRequest(action: string, body: object, signal: AbortSignal, context?: () => {role:string;text:string}[]) {
     const send = () => this.request('/' + this.id + '/' + action,

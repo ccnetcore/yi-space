@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { Paperclip } from 'lucide-react';
 import type { Provider, Attachment } from '../shared/types';
 import type { AcpSnapshot, AcpOption, TerminalRecord } from '../shared/workbench';
-import { attachmentSources } from './attachment-sources';
+import { attachmentSources, workspaceDropPaths } from './attachment-sources';
 import { ChatDraftEntry } from './chat-drafts';
 import { ComposerEditor, ComposerSend, ComposerStop } from './chat-composer';
 import { ComposerModelBar, Picker } from './composer-controls';
@@ -143,11 +143,21 @@ export function AcpComposer({
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
-        const path = e.dataTransfer.getData('application/x-yispace-path');
-        if (path && e.dataTransfer.getData('application/x-yispace-directory')) insert(path + ' ');
-        else if (path) void attach(() => window.yispace.call('attachment.import', [{ path }]));
-        else if (e.dataTransfer.files.length) void fromFiles(Array.from(e.dataTransfer.files));
-        else if (e.dataTransfer.getData('text/plain')) insert(e.dataTransfer.getData('text/plain'));
+        e.stopPropagation();
+        try {
+          const paths = workspaceDropPaths(e.dataTransfer);
+          if (paths.length) {
+            const text = draftEntry.read().draft.text;
+            const before = text.slice(0, input.current?.selectionStart ?? text.length);
+            const prefix = /\S$/.test(before) ? ' ' : '';
+            insert(prefix + paths.map(path => /\s/.test(path) ? `"${path}"` : path).join(' ') + ' ');
+          } else {
+            const text = e.dataTransfer.getData('text/plain');
+            if (text) insert(text);
+          }
+        } catch (error) {
+          report(String(error));
+        }
       }}
       onPaste={(e) => {
         if (e.clipboardData.files.length) {
@@ -283,7 +293,7 @@ export function AcpComposer({
         </Picker>
         <ComposerModelBar
           provider={provider}
-          protocol={workEngines[record.engine].protocol}
+          protocol={record.remoteEndpoint ? 'AntigravityAcp' : workEngines[record.engine].protocol}
           nativeModels={model?.choices}
           effortChoices={record.engine !== 'codex' ? effort?.choices ?? [] : undefined}
           collapsible={false}
