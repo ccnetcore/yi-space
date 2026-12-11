@@ -6,8 +6,7 @@
 
 **One AI space. Endless possibilities.**
 
-An all-in-one **AI Workspace & Multi-Agent ADE** uniting **Chat · Code · Work · Claw · Bot**.  
-Chat with an AI team, delegate parallel coding tasks across **Codex, Claude Code, Antigravity CLI, and Remote ACP API**, isolate work with **native Git Worktrees**, and stay connected from **WeChat & Feishu**.
+Chat / Code / Work / Claw / Bot / ADE in one workspace. Start a conversation. Get to work. Anytime.
 
 **🇺🇸 English** | [🇨🇳 简体中文](./README.zh-CN.md)
 

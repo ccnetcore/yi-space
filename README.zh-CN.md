@@ -6,8 +6,7 @@
 
 **一个 AI 空间，装下所有可能。**
 
-集 **Chat · Code · Work · Claw · Bot · ADE** 于一体的桌面 AI 工作台。  
-在群里与 AI 团队定方案，在项目中统一调度 **Codex、Claude Code、Antigravity CLI 与远程 ACP API**，通过 **`@` 多 Agent 任务委派** 与 **原生 Git Worktree** 并行开发，还能通过 **微信与飞书** 随时跟进。
+集 Chat / Code / Work / Claw / Bot / ADE 于一体的工作台，随时开聊，随时开工。
 
 [🇺🇸 English](./README.md) | **🇨🇳 简体中文**
 
