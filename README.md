@@ -4,64 +4,107 @@
 
 # YiSpace · 意空间
 
-**一个 AI 空间，装下所有可能。**
+**One AI space. Endless possibilities.**
 
-集 Chat / Code / Work / Claw / Bot 于一体的Ai工作台 AED，随时开聊，随时开工。
+An all-in-one **AI Workspace & Multi-Agent ADE** uniting **Chat · Code · Work · Claw · Bot**.  
+Chat with an AI team, delegate parallel coding tasks across **Codex, Claude Code, Antigravity CLI, and Remote ACP API**, isolate work with **native Git Worktrees**, and stay connected from **WeChat & Feishu**.
 
-[🇨🇳 简体中文](./README.md) | [🇺🇸 English](./README.en.md)
+**🇺🇸 English** | [🇨🇳 简体中文](./README.zh-CN.md)
 
-⚡ Codex 驱动　·　📦 开箱即用　·　💻 Windows x64
+⚡ Multi-Engine ADE (Codex · Claude Code · Antigravity · Remote ACP) · 🌿 Native Git Worktree · 🤖 `@` Multi-Agent Delegation · 💻 Windows x64
 
-[📥 下载 Windows 版](https://cnb.cool/yxai_chat/yi-space/-/releases/latest) · [GitHub 备用](https://github.com/ccnetcore/yi-space/releases/latest) · [💬 问题反馈](https://github.com/ccnetcore/yi-space/issues)
+[📥 Download for Windows](https://cnb.cool/yxai_chat/yi-space/-/releases/latest) · [GitHub Mirror](https://github.com/ccnetcore/yi-space/releases/latest) · [💬 Feedback & Issues](https://github.com/ccnetcore/yi-space/issues)
 
-微信扫码加入 YiSpace 交流群
+Scan with WeChat to join the **YiSpace Community Group**
 
-<img src="https://cos.ccnetcore.com/aihub/wwwroot/aihub/jlq_yispace.png" alt="YiSpace 微信交流群二维码" width="240" />
+<img src="./images/wx-group.png" alt="YiSpace WeChat Community Group QR Code" width="220" />
 
 </div>
 
 ---
 
-## ✨ 从群里的一句话，到项目里的一次提交
+## ✨ From a Group Chat Idea to Parallel Multi-Agent Delivery
 
-在群里 @ 产品经理和设计师，定下笔记工具的首版范围。准备写代码时，打开项目目录，用 Codex、Claude Code 或 Antigravity CLI 继续工作。同一段开发会话可以在终端与 ACP 桌面端之间切换，文件和 Git 差异就在手边。
+Brainstorm scope with your AI Product Manager and Designer in a group chat. When it's time to build, open your repository in **Terminal** or **ACP Desktop** mode with **Codex**, **Claude Code**, **Antigravity CLI**, or **Remote ACP API**. Type `@` to delegate parallel tasks to existing sessions—or spin up fresh worker agents in isolated **Git Worktrees** on the fly—then review structured task reports, inspect side-by-side diffs, and ship.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./images/terminal.png" />
-  <img src="./images/terminal-light.png" alt="微光笔记的 ACP 桌面端，左侧按项目整理开发会话，右侧显示工作区文件" width="100%" />
+  <source media="(prefers-color-scheme: dark)" srcset="./images/delegation.png" />
+  <img src="./images/delegation-light.png" alt="YiSpace ACP desktop showing @ multi-agent task delegation, Git Worktree sessions, structured task report cards, and the Tasks panel" width="100%" />
 </picture>
 
-<p align="center"><sub>微光笔记 · 虚构示例项目</sub></p>
+<p align="center"><sub>Multi-Agent `@` Task Delegation, Worktree isolation, and live Tasks panel · Glimmer Notes (fictional demo project, shown in the Chinese UI)</sub></p>
 
-## 🚀 功能一览
+---
 
-| 功能 | 可以做什么 |
+## 🌟 Highlights
+
+- **🤖 `@` Multi-Agent Task Delegation (ACP Desktop)**  
+  Type `@` in any ACP composer to mention active project sessions (with live engine, model, status, and queue indicators) or **create a new worker agent on demand** without leaving your current conversation. Dispatch multiple agents in one prompt with inline colored mentions, track progress in the **Tasks** tab, and receive automatic structured **Task Report** cards over the built-in MCP task bus—queued cleanly if your coordinator is busy.
+- **🌿 Native Git Worktree Isolation**  
+  Toggle **Worktree** when creating a session or delegating via `@`. YiSpace automatically plans isolated sibling directories and `yispace/<name>` branches, marks Worktree sessions in the sidebar, and lets multiple AI agents modify the same repository concurrently without stepping on each other's changes.
+- **🧩 Four Session Modes & Multi-Engine ADE**  
+  Unify **Codex**, **Claude Code**, **Antigravity CLI**, and **Remote ACP API** under one project tree:
+  - **Terminal Mode** — native local CLI process, switchable to ACP anytime.
+  - **ACP Desktop Mode** — structured messages, tool logs, inline diffs, plans, and thinking steps, switchable back to Terminal anytime.
+  - **Remote ACP API Mode** — connect to remote ACP endpoints (with YxAi or custom keys and configurable Read-only / Workspace / Full permissions) without local CLI login.
+  - **Resume from Terminal** — pick up existing local CLI sessions by session ID or local history.
+- **⚡ Built for High-Velocity Engineering**  
+  Drag tabs into flexible **split panes** (code, test, and review side by side), queue follow-up prompts with **Send Now** (interrupt and run immediately), configure **sandbox & tool approval modes**, export transcripts to **Markdown**, clear or start fresh chats, and drag-and-drop mixed **files and folders** directly from Windows Explorer.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./images/worktree.png" />
+  <img src="./images/worktree-light.png" alt="Guided 4-mode session creator with native Git Worktree toggle and automatic branch planning" width="100%" />
+</picture>
+
+<p align="center"><sub>Guided 4-mode session creator (Terminal / ACP / Remote ACP API / Resume) with one-click Git Worktree planning</sub></p>
+
+---
+
+## 🚀 Features at a Glance
+
+| Feature | What You Can Do |
 | :--- | :--- |
-| [💬 对话协作](./images/chat-dark.png) | 单聊或在群里 @ 多位 AI 伙伴，为每个角色选择模型和思考等级。创建群聊时可导入 Codex 会话记录。 |
-| [⌨️ 终端与桌面端](./images/terminal.png) | 按项目整理会话，拖动标签分屏，编辑带语法高亮的文件。ACP 执行期间也可以排队发送下一条指令。 |
-| [🌿 源代码管理](./images/git.png) | 在项目里并排查看改动，暂存、提交和同步；在 Git 工作台管理分支与合并。 |
-| [🎯 任务与计划](./images/tasks.png) | 勾选「发布任务」跟进目标、分工和执行记录。日常问答直接发消息即可。 |
-| [🗓 定时任务](./images/schedules.png) | 指定执行伙伴，按时间或间隔运行。每次可独立开聊，也可共用会话，方便翻看上次结果。 |
-| [🔗 微信与飞书](./images/connections.png) | 绑定聊天或已开启的 ACP 桌面端，在微信、飞书私聊或飞书群里接着聊。 |
-| [🧩 办公插件](./images/plugins.png) | 配置 QQ 邮箱、腾讯会议或腾讯文档，在需要的对话里选用。 |
+| [🤖 Multi-Agent Delegation](./images/delegation.png) | Type `@` to delegate tasks to existing or newly created ACP agents across Codex, Claude Code, Antigravity CLI, and Remote ACP; receive automatic structured reports and manage all tasks in the Tasks panel. |
+| [🌿 Native Git Worktrees](./images/worktree.png) | Create isolated Worktree sessions in one click with automatic `yispace/*` branch and directory planning, conflict-free parallel execution, and clear sidebar Worktree badges. |
+| [⌨️ Terminal & ACP Desktop](./images/terminal.png) | Organize sessions by project, switch seamlessly between Terminal and ACP Desktop, edit syntax-highlighted files, manage sandbox/permission modes, queue prompts (with **Send Now**), and export sessions to Markdown. |
+| [🪟 Split-Screen Collaboration](./images/multiscreen.png) | Drag tabs into horizontal or vertical split layouts—run builds and tests in terminals while reviewing code or coordinating agents in ACP side by side. |
+| [💬 AI Group Chat & Tasks](./images/chat-dark.png) | Chat 1-on-1 or `@mention` multiple AI roles (PM, Designer, Engineer, QA) with per-agent models, reasoning levels, hover timestamps, per-group auto-handoff limits, Codex session import, and [Publish Task](./images/tasks.png) tracking. |
+| [🔀 Source Control & Git](./images/git.png) | Inspect side-by-side diffs with refined syntax colors, stage, commit, sync, group Git projects, and manage branches & merges right inside the workspace. |
+| [🗓 Scheduled Tasks](./images/schedules.png) | Automate recurring or one-shot prompts with any AI partner, bind project directories, choose fresh isolated sessions or a shared thread, and browse full execution history. |
+| [🔗 WeChat & Feishu Bridges](./images/connections.png) | Connect WeChat (QR scan) or Feishu (bot DM & group `@mention`) to a chat or an active ACP desktop session—check progress and dispatch work right from your phone. |
+| [🧩 Office Plugins](./images/plugins.png) | Built-in integrations for **QQ Mail**, **Tencent Meeting**, and **Tencent Docs**—configure once and enable in any conversation. |
 
-## 📦 三步开始
+---
 
-1. 下载并安装 Windows x64 客户端。[获取安装包](https://cnb.cool/yxai_chat/yi-space/-/releases/latest)
-2. 用意心 Ai 授权，或填写兼容供应商的 API Key 并选择模型。也可以先跳过登录，看看工作台。
-3. 从通讯录发起聊天，或进入「终端与桌面端」，新建项目并选择工作目录。
+## 📦 Get Started in Three Steps
 
-> 💡 试试在群里发：`@产品经理 @UIUX设计师 帮我定一个轻量笔记工具的首版范围，先说打开应用后要怎么记下第一条笔记。`
+1. **Install YiSpace** for Windows x64 — [Download the latest installer](https://cnb.cool/yxai_chat/yi-space/-/releases/latest) (or [GitHub mirror](https://github.com/ccnetcore/yi-space/releases/latest)).
+2. **Connect a Model** — authorize with **YxAi**, enter a compatible provider's API key and choose a model, or skip sign-in to explore the workspace first.
+3. **Start Chatting or Coding** — message an AI partner from Contacts, or open **Terminal & Desktop**, add a project directory, and launch a Terminal, ACP, Remote ACP API, or Git Worktree session.
 
-聊天自带 Codex 运行时。项目开发需要对应 CLI 和桌面端所需的 ACP 支持，应用会检测环境；Git 操作需要本机 Git。模型费用以供应商为准。使用定时任务或消息连接时请保持 YiSpace 运行。
+> 💡 **Try this in a group chat:** `@ProductManager @UIUXDesigner Help me scope v1 of a lightweight notes app—start with how a user captures their very first note.`  
+> 💡 **Try this in ACP Desktop:** Type `@` in the composer to spawn a Claude Code or Codex worker in a fresh Git Worktree and delegate a feature in parallel.
 
-## 📢 更新与反馈
+### Environment Notes
 
-在发布页查看更新记录，通过 GitHub Issues 提交问题和建议。排查问题时，可从「设置 → 日志」打开日志目录。[历史版本](https://cnb.cool/yxai_chat/yi-space/-/releases) · [GitHub Issues](https://github.com/ccnetcore/yi-space/issues)
+- **Chat & Tasks** ship with a built-in Codex runtime—ready out of the box.
+- **Local Project Sessions** use your selected CLI (`codex`, `claude`, `agy`) and ACP adapter; YiSpace inspects your environment and guides installation when needed. **Remote ACP API** sessions work without local CLI login.
+- **Git & Worktree** features require a local Git installation.
+- Model usage is billed directly by your chosen provider. Keep YiSpace running in the background for scheduled tasks and WeChat/Feishu connections.
 
-## 🛠 从源码运行
+---
 
-在 Windows x64 上安装 Git 和 Node.js 24 LTS，然后运行：
+## 📢 Releases & Feedback
+
+- **Release Notes:** [CNB Releases](https://cnb.cool/yxai_chat/yi-space/-/releases) · [GitHub Releases](https://github.com/ccnetcore/yi-space/releases)
+- **Bug Reports & Feature Requests:** [GitHub Issues](https://github.com/ccnetcore/yi-space/issues)
+- **Troubleshooting:** Open the local log directory via **Settings → Logs** inside YiSpace.
+
+---
+
+## 🛠 Build from Source
+
+On Windows x64, install Git and Node.js 24 LTS, then run:
 
 ```powershell
 git clone https://github.com/ccnetcore/yi-space.git
@@ -71,10 +114,10 @@ npm run build
 npm start
 ```
 
-运行 `npm run typecheck` 检查类型，运行 `npm test` 执行单元测试。`npm run package` 会将 Windows 安装包和自动更新文件写入 `release/<版本号>/`。
+Run `npm run typecheck` for TypeScript checks and `npm test` for unit tests. To generate the Windows installer and updater files in `release/<version>/`, run `npm run package`.
 
-YiSpace 的原创代码使用 MIT 许可证。第三方运行时、协议类型和素材沿用各自的许可。[MIT 许可证](./LICENSE) · [第三方声明](./THIRD_PARTY_NOTICES.md)
+YiSpace's original code is licensed under MIT. Third-party runtimes, protocol types, and artwork retain their respective licenses. [MIT License](./LICENSE) · [Third-Party Notices](./THIRD_PARTY_NOTICES.md)
 
 ---
 
-<p align="center">YiSpace · 意空间<br />一个 AI 空间，装下所有可能。</p>
+<p align="center"><strong>YiSpace · 意空间</strong><br />One AI space. Endless possibilities.</p>

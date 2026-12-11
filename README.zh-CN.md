@@ -1,0 +1,123 @@
+<div align="center">
+
+<img src="./images/logo.png" alt="YiSpace Logo" width="96" height="96" />
+
+# YiSpace · 意空间
+
+**一个 AI 空间，装下所有可能。**
+
+集 **Chat · Code · Work · Claw · Bot · ADE** 于一体的桌面 AI 工作台。  
+在群里与 AI 团队定方案，在项目中统一调度 **Codex、Claude Code、Antigravity CLI 与远程 ACP API**，通过 **`@` 多 Agent 任务委派** 与 **原生 Git Worktree** 并行开发，还能通过 **微信与飞书** 随时跟进。
+
+[🇺🇸 English](./README.md) | **🇨🇳 简体中文**
+
+⚡ 多引擎 ADE（Codex · Claude Code · Antigravity · 远程 ACP） · 🌿 原生 Git Worktree · 🤖 `@` 多 Agent 委派 · 💻 Windows x64
+
+[📥 下载 Windows 版](https://cnb.cool/yxai_chat/yi-space/-/releases/latest) · [GitHub 备用](https://github.com/ccnetcore/yi-space/releases/latest) · [💬 问题反馈](https://github.com/ccnetcore/yi-space/issues)
+
+微信扫码加入 **YiSpace 交流群**
+
+<img src="./images/wx-group.png" alt="YiSpace 微信交流群二维码" width="220" />
+
+</div>
+
+---
+
+## ✨ 从群里的一句话，到多 Agent 并行交付
+
+在群里 `@` 产品经理和设计师定下首版范围；准备写代码时，打开项目目录，用 **Codex、Claude Code、Antigravity CLI** 或 **远程 ACP API** 启动开发会话。在 ACP 桌面端输入 `@`，就能把子任务委派给已有会话，或随手在独立的 **Git Worktree** 中新建执行者并行干活——完成后自动结构化回报，主控审查差异即可合并交付。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./images/delegation.png" />
+  <img src="./images/delegation-light.png" alt="微光笔记 ACP 桌面端展示 @ 多 Agent 任务委派、Worktree 隔离会话、任务回报卡片与右侧任务面板" width="100%" />
+</picture>
+
+<p align="center"><sub>`@` 多 Agent 任务委派、原生 Worktree 隔离与任务面板 · 微光笔记（虚构示例项目）</sub></p>
+
+---
+
+## 🌟 核心亮点
+
+- **🤖 ACP 桌面端 `@` 多 Agent 任务委派**  
+  在输入框敲下 `@`，即可选择当前项目已有的协作会话（实时展示引擎、模型、运行状态与排队数），也可**不切会话、随手新建协作桌面端**。支持一句话内联多 `@` 彩色高亮派发，通过内置 MCP 任务总线异步并行执行；执行完成后自动回传结构化「任务回报」卡片（主控忙碌时自动入队不打断），右侧「任务」面板全程追踪。
+- **🌿 原生 Git Worktree 并行隔离**  
+  新建会话或 `@` 委派新建执行者时一键开启 **Worktree**，自动规划同级隔离目录与 `yispace/<名称>` 分支并在左侧展示 Worktree 标识。多个 Agent 同时修改同一仓库互不覆盖，彻底告别串行排队与人工拷贝仓库。
+- **🧩 四类会话模式 × 多引擎自由组合**  
+  在同一项目下混用 **Codex、Claude Code、Antigravity CLI** 与 **远程 ACP API**：
+  - **终端模式** — 原生本机命令行进程，支持随时转为 ACP 桌面端。
+  - **ACP 模式** — 结构化对话、工具调用、文件差异、计划与思考过程一目了然，支持随时切回终端。
+  - **ACP api 模式（远程 ACP）** — 直连远程 ACP 接口（支持复用「意心 Ai」密钥或自定义密钥，支持工作区只读 / 工作区执行 / 完全访问三档权限），无需本机登录 CLI。
+  - **从终端恢复** — 按会话 ID 或本地历史无缝接续已有命令行会话。
+- **⚡ 为高频工程流打磨的实用能力**  
+  支持拖动标签自由**多屏分屏**、ACP 执行期间指令排队与**「立即发送」打断插队**、细粒度**沙盒与审批权限**、**新建对话 / 清屏 / 导出 Markdown**、从资源管理器**混合拖入文件与文件夹**以及带语法高亮的内置文件编辑与 Diff 审查。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./images/worktree.png" />
+  <img src="./images/worktree-light.png" alt="引导式四模式会话创建弹窗，支持一键开启 Git Worktree 并自动规划分支与目录" width="100%" />
+</picture>
+
+<p align="center"><sub>引导式四模式新建会话（终端 / ACP / 远程 ACP api / 从终端恢复）与原生 Git Worktree 一键规划</sub></p>
+
+---
+
+## 🚀 功能一览
+
+| 功能 | 可以做什么 |
+| :--- | :--- |
+| [🤖 多 Agent 任务委派](./images/delegation.png) | 在 ACP 桌面端输入 `@` 委派已有会话或按需新建执行者，支持跨引擎并行执行、自动结构化回报与右侧任务总控台。 |
+| [🌿 原生 Git Worktree](./images/worktree.png) | 一键为开发会话或委派子任务规划独立 Worktree 目录与 `yispace/*` 分支，多路并行开发零冲突。 |
+| [⌨️ 终端与 ACP 桌面端](./images/terminal.png) | 按项目分组管理会话，同一会话可在终端与 ACP 之间互转；支持权限/沙盒模式、指令排队与立即发送、清屏与导出 Markdown。 |
+| [🪟 多屏协作分屏](./images/multiscreen.png) | 拖动标签自由横竖分屏，一边终端跑代码与回归测试，一边在 ACP 桌面端审查与汇总交付。 |
+| [💬 对话协作与任务](./images/chat-dark.png) | 单聊或在群里 `@` 多位 AI 伙伴，独立配置模型与思考等级；支持消息悬浮时间、按群配置自动接力上限、导入 Codex 会话及勾选 [发布任务](./images/tasks.png) 跟进分工。 |
+| [🔀 源代码管理与 Git](./images/git.png) | 左右并排查看高可读性代码差异，直接暂存、提交与同步；在 Git 工作台按项目分组管理分支与合并。 |
+| [🗓 定时任务](./images/schedules.png) | 指定执行伙伴按时间或间隔自动运行，支持编辑任务、绑定项目目录、每次独立开聊或共用会话并回溯历史记录。 |
+| [🔗 微信与飞书连接](./images/connections.png) | 绑定普通群聊或已开启的 ACP 桌面端，在微信扫码、飞书私聊或飞书群 `@` 中随时远程派活与查看进度。 |
+| [🧩 办公插件](./images/plugins.png) | 内置 **QQ 邮箱、腾讯会议、腾讯文档** 办公插件，配置一次即可在任意会话中按需启用。 |
+
+---
+
+## 📦 三步开始
+
+1. **下载安装**：获取 Windows x64 安装包。[默认下载线路](https://cnb.cool/yxai_chat/yi-space/-/releases/latest)（或 [GitHub 备用](https://github.com/ccnetcore/yi-space/releases/latest)）
+2. **连接模型**：使用「意心 Ai」一键授权，或填写兼容供应商的 API Key 并选择模型；也可以先跳过登录体验工作台。
+3. **开始协作或开发**：从通讯录发起聊天，或进入「终端与桌面端」，新建项目并开启终端、ACP、远程 ACP api 或 Git Worktree 会话。
+
+> 💡 **群聊试试**：`@产品经理 @UIUX设计师 帮我定一个轻量笔记工具的首版范围，先说打开应用后要怎么记下第一条笔记。`  
+> 💡 **桌面端试试**：在 ACP 输入框敲 `@`，新建一个带独立 Worktree 的 Claude Code 或 Codex 执行者，让多个 Agent 并行推进需求。
+
+### 环境说明
+
+- **聊天与群任务**内置 Codex 运行时，安装即可使用。
+- **本地开发会话**需要对应引擎 CLI（`codex`、`claude`、`agy`）及 ACP 支持，应用会自动检测并引导安装；**远程 ACP api** 模式无需本机登录 CLI。
+- **Git 与 Worktree** 功能需要本机已安装 Git。
+- 模型调用费用以所选供应商为准；使用定时任务或微信/飞书消息连接时请保持 YiSpace 运行。
+
+---
+
+## 📢 更新与反馈
+
+- **版本发布与更新日志**：[CNB 发布页](https://cnb.cool/yxai_chat/yi-space/-/releases) · [GitHub Releases](https://github.com/ccnetcore/yi-space/releases)
+- **问题反馈与建议**：[GitHub Issues](https://github.com/ccnetcore/yi-space/issues)
+- **日志排查**：遇到问题可从客户端「设置 → 日志」打开本地日志目录。
+
+---
+
+## 🛠 从源码运行
+
+在 Windows x64 上安装 Git 和 Node.js 24 LTS，然后运行：
+
+```powershell
+git clone https://github.com/ccnetcore/yi-space.git
+cd yi-space
+npm ci
+npm run build
+npm start
+```
+
+运行 `npm run typecheck` 检查类型，运行 `npm test` 执行单元测试。`npm run package` 会将 Windows 安装包和自动更新文件写入 `release/<版本号>/`。
+
+YiSpace 的原创代码使用 MIT 许可证。第三方运行时、协议类型和素材沿用各自的许可。[MIT 许可证](./LICENSE) · [第三方声明](./THIRD_PARTY_NOTICES.md)
+
+---
+
+<p align="center"><strong>YiSpace · 意空间</strong><br />一个 AI 空间，装下所有可能。</p>
