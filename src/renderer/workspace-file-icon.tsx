@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import type { TreeEntry } from '../shared/workbench';
 
-export function WorkspaceFileIcon({ entry, open }: { entry: TreeEntry; open: boolean }) {
+export function WorkspaceFileIcon({ entry, open }: { entry: Pick<TreeEntry, 'name' | 'directory'>; open?: boolean }) {
   const name = entry.name.toLowerCase();
   const ext = name.split('.').at(-1) ?? '';
   const types = entry.directory

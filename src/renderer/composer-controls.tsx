@@ -11,7 +11,7 @@ import {
   Users,
 } from 'lucide-react';
 import type { Agent, Conversation, Snapshot } from '../shared/types';
-import { modelChoiceGroups, usesYxCatalog, type ModelOption } from '../shared/model-catalog';
+import { acpModelChoiceGroups, modelChoiceGroups, usesYxCatalog, type AcpModelProtocol, type ModelOption } from '../shared/model-catalog';
 import { BUILTIN_PROVIDER_BASE } from '../shared/provider';
 import { ModelLogo } from './model-logo';
 import { DEFAULT_REASONING_EFFORT, type ReasoningEffort } from '../shared/reasoning';
@@ -164,7 +164,7 @@ function ThinkingPanel<T extends string>({
           </button>
         )}
       </div>
-      <div
+      {levels.length > 0 && <div
         className="thinking-slider"
         style={{ '--progress': `${(100 * index) / Math.max(1, levels.length - 1)}%` } as CSSProperties}
       >
@@ -187,7 +187,7 @@ function ThinkingPanel<T extends string>({
           aria-valuetext={label}
           onInput={(event) => setDragged(levels[event.currentTarget.valueAsNumber])}
         />
-      </div>
+      </div>}
     </div>
   );
 }
@@ -218,6 +218,7 @@ function ModelChoices({
         <span className="model-info">
           <strong title={model?.id}>{model?.name || '跟随成员设置'}</strong>
           {model?.provider && <small>{model.provider}</small>}
+          {!!model?.alsoListedIn?.length && <small>也在{model.alsoListedIn.join('、')}</small>}
         </span>
         {active && <Check size={16} className="model-check" />}
         {model?.multiplier !== undefined && <small title="模型倍率">{model.multiplier}×</small>}
@@ -240,8 +241,8 @@ function ModelChoices({
 export function ComposerModelBar({
   provider,
   extraModels = [],
-  protocol = 'Responses',
-  nativeModels,
+  acpProtocol,
+  toolModels = [],
   effortChoices,
   model,
   effort,
@@ -256,8 +257,8 @@ export function ComposerModelBar({
   collapsible?: boolean;
   provider: Snapshot['provider'];
   extraModels?: string[];
-  protocol?: 'Messages' | 'Responses' | 'native';
-  nativeModels?: { value: string; name: string }[];
+  acpProtocol?: AcpModelProtocol;
+  toolModels?: { value: string; name: string }[];
   effortChoices?: { value: string; name: string }[];
   model?: string;
   effort: string;
@@ -272,15 +273,23 @@ export function ComposerModelBar({
   const [browsing, setBrowsing] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
-  const groups: ReturnType<typeof modelChoiceGroups> = protocol === 'native'
-    ? [{ label: 'Antigravity CLI', models: (nativeModels ?? []).map(({ value, name }) => ({ id: value, name })) }]
-    : modelChoiceGroups(provider, [...extraModels, ...(model ? [model] : [])], protocol);
+  const groups = acpProtocol
+    ? acpModelChoiceGroups(provider, acpProtocol, toolModels)
+    : modelChoiceGroups(provider, [...extraModels, ...(model ? [model] : [])]);
   const levels = effortChoices?.map(c => c.value).filter(v => v !== 'default') ?? sliderLevels;
-  const names = effortChoices ? Object.fromEntries(effortChoices.map(c => [c.value, effortNames[c.value as ReasoningEffort] ?? c.name])) : effortNames;
-  const empty = protocol === 'Messages' && !groups.length && <p role="status">
-    {loading ? '正在读取模型库…' : loadError || '模型库中暂无 Messages 模型'}
-  </p>;
+  const names = effortChoices ? Object.fromEntries(effortChoices.map(c => [c.value, c.name])) : effortNames;
+  const allowDefault = !effortChoices || effortChoices.some(c => c.value === 'default');
+  const catalogStatus = <>
+    {(loadError || (acpProtocol && !groups.length)) && <p role="status">
+      {loading ? '正在读取模型库…' : loadError || '暂无模型，可在设置 → 模型供应商中添加自定义模型 ID。'}
+    </p>}
+  </>;
   const selected = groups.flatMap((group) => group.models).find((item) => item.id === model);
+  // The current local model can arrive before agy's selectable options, or include its effort suffix.
+  const localCatalog = acpProtocol === 'native' ? provider.yxCatalog?.generateContentModels : undefined;
+  const baseModel = model?.replace(/-(?:low|medium|high|xhigh|max)$/i, '');
+  const logo = selected?.logo ?? localCatalog?.find(item => item.id === model)?.logo
+    ?? localCatalog?.find(item => item.id === baseModel)?.logo;
   const following = follow && !model;
   const caption = selected?.name ?? (following ? '跟随成员' : model || '请选择模型');
   const level = following ? '跟随成员' : names[effort as ReasoningEffort] || effort;
@@ -300,7 +309,7 @@ export function ComposerModelBar({
       )}
       {(expanded || !collapsible) && (
         <>
-          {levels.length > 0 && <Picker
+          {(levels.length > 0 || allowDefault) && <Picker
             label={`思考强度，${following ? '跟随成员' : '当前为' + level}`}
             action="思考强度"
             caption={level}
@@ -316,7 +325,7 @@ export function ComposerModelBar({
                   effort={effort}
                   levels={levels}
                   names={names}
-                  allowDefault={!effortChoices || effortChoices.some(c => c.value === 'default')}
+                  allowDefault={allowDefault}
                   select={onEffort}
                 />
               </>
@@ -326,16 +335,16 @@ export function ComposerModelBar({
             label={`选择模型，当前为${caption}`}
             action="选择模型"
             caption={caption}
-            icon={<ModelLogo url={selected?.logo} size={16} />}
+            icon={<ModelLogo key={model} url={logo} size={16} />}
             panelClass="model-picker"
-            disabled={disabled || (protocol === 'native' && !nativeModels?.length)}
+            disabled={disabled}
             onOpen={() => {
-              if (protocol !== 'native' && (protocol === 'Messages' || usesYxCatalog(provider.baseUrl))) {
+              if ((acpProtocol && acpProtocol !== 'Responses') || usesYxCatalog(provider.baseUrl)) {
                 setLoading(true);
                 setLoadError('');
-                const baseUrl = protocol === 'Messages' ? BUILTIN_PROVIDER_BASE : provider.baseUrl;
-                void window.yispace.call('provider.models', { baseUrl })
-                  .catch(() => setLoadError('读取模型库失败，请重新打开模型选择器重试'))
+                const baseUrl = acpProtocol && acpProtocol !== 'Responses' ? BUILTIN_PROVIDER_BASE : provider.baseUrl;
+                void window.yispace.call('provider.models', { baseUrl, force: acpProtocol === 'AntigravityAcp' })
+                  .catch(() => setLoadError('刷新意心Ai模型库失败，重新打开可重试。'))
                   .finally(() => setLoading(false));
               }
             }}
@@ -343,7 +352,7 @@ export function ComposerModelBar({
             {(close) => (
               <>
                 {hint}
-                {empty}
+                {catalogStatus}
                 <ModelChoices
                   groups={groups}
                   selected={model}
@@ -371,7 +380,7 @@ export function ComposerModelBar({
       {browsing && createPortal(
         <Modal title="切换模型" className="composer-catalog" onClose={() => setBrowsing(false)}>
           {hint}
-          {empty}
+          {catalogStatus}
           <ModelChoices groups={groups} selected={model} follow={follow} choose={(id) => {
             onModel(id);
             setBrowsing(false);

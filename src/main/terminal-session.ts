@@ -1,9 +1,39 @@
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { codexHomeFromEnvironment } from './terminal-config';
 import type { TerminalTurnStatus } from '../shared/workbench';
 
 export const sessionUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const rolloutThreadId = /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?\.jsonl(?:\.zst)?$/i;
+
+function findRolloutThreadId(home: string, prefix: string) {
+  const ids = new Set<string>();
+  // Rollouts remain in CODEX_HOME even when config.toml or CODEX_SQLITE_HOME moves the index.
+  // Match the logical thread ID, including compressed rollouts and files produced by a revert.
+  for (const root of [join(home, 'sessions'), join(home, 'archived_sessions')]) {
+    const pending = [{ path: root, depth: 0 }];
+    while (pending.length && ids.size < 2) {
+      const current = pending.pop()!;
+      let entries;
+      try {
+        entries = readdirSync(current.path, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (entry.isDirectory() && current.depth < 5) {
+          pending.push({ path: join(current.path, entry.name), depth: current.depth + 1 });
+        } else if (entry.isFile()) {
+          const id = rolloutThreadId.exec(entry.name)?.[1]?.toLowerCase();
+          if (id?.startsWith(prefix)) ids.add(id);
+        }
+        if (ids.size === 2) break;
+      }
+    }
+    if (ids.size === 2) return;
+  }
+  if (ids.size === 1) return ids.values().next().value;
+}
 
 export abstract class TerminalActivity {
   prefix?: string;
@@ -17,13 +47,17 @@ export abstract class TerminalActivity {
   constructor(readonly exitTitle: string) {}
 
   abstract observe(data: string): void;
-  abstract savedId(dbDir: string, knownId?: string): string | undefined;
+  abstract savedId(knownId?: string): string | undefined;
 }
 
 /** Codex reports the active thread in its OSC window title, including after /new and /resume. */
 export class TerminalSession extends TerminalActivity {
   exitId?: string;
   private tail = '';
+
+  constructor(exitTitle: string, private codexHome = codexHomeFromEnvironment(process.env)) {
+    super(exitTitle);
+  }
 
   observe(data: string) {
     if (this.finished) return;
@@ -55,32 +89,10 @@ export class TerminalSession extends TerminalActivity {
     }
   }
 
-  savedId(dbDir: string, knownId?: string) {
+  savedId(knownId?: string) {
     if (this.exitId) return this.exitId;
     if (!this.prefix) return;
     if (knownId?.toLowerCase().startsWith(this.prefix)) return knownId.toLowerCase();
-    // The index can contain backfilled histories from other terminals. Resolve only our title.
-    let indexes: string[];
-    try {
-      indexes = readdirSync(dbDir)
-        .filter(n => /^state(?:_\d+)?\.sqlite$/.test(n))
-        .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
-    } catch {
-      return;
-    }
-    for (const name of indexes) {
-      let db: DatabaseSync | undefined;
-      try {
-        db = new DatabaseSync(join(dbDir, name), { readOnly: true });
-        const rows = db.prepare("SELECT id FROM threads WHERE id GLOB ? AND first_user_message != '' LIMIT 2")
-          .all(this.prefix + '*');
-        if (rows.length === 1 && typeof rows[0].id === 'string' && sessionUuid.test(rows[0].id)) return rows[0].id.toLowerCase();
-        return;
-      } catch {
-        // An index may be migrating or locked. The next poll retries.
-      } finally {
-        db?.close();
-      }
-    }
+    return findRolloutThreadId(this.codexHome, this.prefix);
   }
 }

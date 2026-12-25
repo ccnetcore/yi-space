@@ -10,7 +10,8 @@ let browser: Browser;
 let page: Page;
 const release: UpdateState = {
   status: 'available',
-  version: '0.2.1',
+  reminder: true,
+  version: version.replace(/\d+$/, patch => String(Number(patch) + 1)),
   source: 'default',
   releaseDate: '2026-11-14T10:00:00Z',
   total: 270_000_000,
@@ -83,7 +84,15 @@ test.beforeEach(async () => {
             state.update = { status: 'idle', source: input as 'default' | 'github' };
             state.settings.updateSource = input as 'default' | 'github';
           }
-          if (method === 'update.check') state.update = { ...release, source: state.settings.updateSource };
+          if (method === 'update.check') state.update = { ...release, reminder: false, source: state.settings.updateSource };
+          if (method === 'update.later' || method === 'update.ignore') {
+            state.update.reminder = false;
+            if (method === 'update.ignore') state.settings.ignoredUpdateVersions = [input as string];
+          }
+          if (method === 'update.now') {
+            (window as any).immediateVersion = input;
+            state.update = { ...state.update, status: 'downloading', percent: 0 };
+          }
           if (method === 'update.page' || method === 'link.open')
             (window as any).lastExternal = { method, input, source: state.settings.updateSource };
           if (method === 'update.download')
@@ -113,27 +122,46 @@ test('announces on the login screen, renders safe release notes and respects dis
   await page.evaluate(() => (window as any).setLoginFixture());
   await update(release);
   const dialog = page.getByRole('dialog', { name: 'YiSpace 更新' });
-  await expect(dialog).toBeVisible();
-  await expect(dialog.getByText('启动提醒与下载进度')).toBeVisible();
-  await expect(dialog.locator('script, img, a[href^="javascript:"]')).toHaveCount(0);
-  expect(await page.evaluate(() => (window as any).unexpected)).toBeUndefined();
-  await expect(dialog).not.toContainText('github.com');
+  const notice = page.getByRole('complementary', { name: '新版本提醒' });
+  await expect(notice).toContainText('YiSpace 有新版本');
+  await expect(dialog).toHaveCount(0);
+  const box = await notice.boundingBox();
+  expect(box!.x + box!.width).toBeCloseTo(1080, 0);
+  expect(box!.y + box!.height).toBeCloseTo(760, 0);
   await mkdir('.local/update-ui', { recursive: true });
   await page.screenshot({ path: '.local/update-ui/available-dark.png', animations: 'disabled' });
   await page.evaluate(() => {
     document.documentElement.dataset.theme = 'light';
   });
   await page.screenshot({ path: '.local/update-ui/available-light.png', animations: 'disabled' });
+  await notice.getByRole('button', { name: '更新内容' }).click();
+  await expect(dialog.getByText('启动提醒与下载进度')).toBeVisible();
+  await expect(dialog.locator('script, img, a[href^="javascript:"]')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).unexpected)).toBeUndefined();
   await dialog.getByRole('button', { name: '稍后再说', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await update(release);
   await expect(dialog).toHaveCount(0);
+  await notice.getByRole('button', { name: '该版本不再提示' }).click();
+  await expect(notice).toHaveCount(0);
+  expect(await page.evaluate(async () => (await (window as any).yispace.call('snapshot')).settings.ignoredUpdateVersions)).toEqual([release.version]);
+});
+
+test('starts the offered update directly from the corner and can hide progress', async () => {
+  await update(release);
+  const notice = page.getByRole('complementary', { name: '新版本提醒' });
+  await notice.getByRole('button', { name: '立即更新' }).click();
+  expect(await page.evaluate(() => (window as any).immediateVersion)).toBe(release.version);
+  await expect(notice.getByRole('progressbar')).toBeVisible();
+  await notice.getByRole('button', { name: '隐藏进度' }).click();
+  await expect(notice).toHaveCount(0);
 });
 
 test('shows download progress, continues in the background and offers installation in About', async () => {
   await update(release);
   const dialog = page.getByRole('dialog', { name: 'YiSpace 更新' });
-  await dialog.getByRole('button', { name: /下载更新/ }).click();
+  await page.getByRole('button', { name: '更新内容' }).click();
+  await dialog.getByRole('button', { name: '增量下载', exact: true }).click();
   await update({ status: 'downloading', percent: 42.5, transferred: 114_750_000, bytesPerSecond: 5_000_000 });
   await expect(dialog.getByRole('progressbar', { name: '下载进度', exact: true })).toHaveAttribute(
     'value',
@@ -164,7 +192,8 @@ test('keeps long Markdown notes scrollable and retries downloads within the dial
       '## 示例更新说明\n\n' + Array.from({ length: 35 }, (_, i) => `- 第 ${i + 1} 项体验改进`).join('\n'),
   });
   const dialog = page.getByRole('dialog', { name: 'YiSpace 更新' });
-  await expect(dialog.getByRole('button', { name: /下载更新/ })).toBeVisible();
+  await page.getByRole('button', { name: '更新内容' }).click();
+  await expect(dialog.getByRole('button', { name: '增量下载', exact: true })).toBeVisible();
   expect(
     await dialog
       .locator('.release-notes-body')
@@ -173,13 +202,13 @@ test('keeps long Markdown notes scrollable and retries downloads within the dial
   const box = await dialog.boundingBox();
   expect(box!.y + box!.height).toBeLessThanOrEqual(600);
   await update({ status: 'error', retry: 'download', error: '下载未完成，请检查网络后重试。' });
-  await dialog.getByRole('button', { name: /重新下载/ }).click();
+  await dialog.getByRole('button', { name: '重试增量下载', exact: true }).click();
   await expect(dialog.getByRole('progressbar', { name: '下载进度', exact: true })).toBeVisible();
 });
 
 test('switches fixed download routes, remembers the choice and exposes feedback', async () => {
   await update(release);
-  await page.getByRole('button', { name: '稍后再说', exact: true }).click();
+  await page.getByRole('button', { name: '暂不更新', exact: true }).click();
   await page.getByRole('button', { name: '设置菜单', exact: true }).click();
   await page.getByRole('button', { name: '关于与更新', exact: true }).click();
   const settings = page.getByRole('dialog', { name: '设置', exact: true });
@@ -196,7 +225,6 @@ test('switches fixed download routes, remembers the choice and exposes feedback'
     source: 'github',
   });
   await settings.getByRole('button', { name: '外观', exact: true }).click();
-  await settings.getByRole('button', { name: '应用外观', exact: true }).click();
   expect(
     await page.evaluate(async () => (await (window as any).yispace.call('snapshot')).settings.updateSource),
   ).toBe('github');

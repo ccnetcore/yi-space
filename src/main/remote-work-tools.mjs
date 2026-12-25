@@ -43,11 +43,11 @@ export const LOCAL_TOOL_DEFINITIONS = [
   {
     name: 'read_file',
     kind: 'read',
-    description: '读取用户本地工作区内的文本文件内容，支持按行范围分页读取（1-indexed）。',
+    description: '读取当前权限允许的目录内的文本文件内容，支持按行范围分页读取（1-indexed）。',
     parameters: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: '相对工作目录的路径或工作区内的绝对路径' },
+        path: { type: 'string', description: '相对项目目录的路径或当前权限允许的绝对路径' },
         startLine: { type: 'integer', description: '起始行号（从 1 开始，可选）' },
         endLine: { type: 'integer', description: '结束行号（包含，可选）' },
       },
@@ -57,7 +57,7 @@ export const LOCAL_TOOL_DEFINITIONS = [
   {
     name: 'edit_file',
     kind: 'write',
-    description: '对用户本地工作区内的文本文件做精确局部替换。oldText 必须与文件现有内容完全一致。',
+    description: '对当前权限允许的目录内的文本文件做精确局部替换。oldText 必须与文件现有内容完全一致。',
     parameters: {
       type: 'object',
       properties: {
@@ -71,7 +71,7 @@ export const LOCAL_TOOL_DEFINITIONS = [
   {
     name: 'write_file',
     kind: 'write',
-    description: '在用户本地工作区内创建新文件或覆盖写入文本文件（自动创建父目录）。',
+    description: '在当前权限允许的目录内创建新文件或覆盖写入文本文件（自动创建父目录）。',
     parameters: {
       type: 'object',
       properties: {
@@ -84,7 +84,7 @@ export const LOCAL_TOOL_DEFINITIONS = [
   {
     name: 'list_dir',
     kind: 'read',
-    description: '列出用户本地工作区内指定目录的文件和子目录结构。',
+    description: '列出当前权限允许的目录内指定目录的文件和子目录结构。',
     parameters: {
       type: 'object',
       properties: {
@@ -110,18 +110,25 @@ export const LOCAL_TOOL_DEFINITIONS = [
   {
     name: 'run_command',
     kind: 'execute',
-    description: '在用户本地工作区执行终端命令并返回 stdout/stderr 及退出码。',
+    description: '在当前权限允许的目录执行终端命令并返回 stdout/stderr 及退出码。',
     parameters: {
       type: 'object',
       properties: {
         command: { type: 'string', description: '要执行的命令行' },
-        cwd: { type: 'string', description: '工作目录（必须在工作区内，默认工作区根目录）' },
+        cwd: { type: 'string', description: '工作目录（默认项目根目录，范围取决于会话权限）' },
         timeoutMs: { type: 'integer', description: '超时毫秒数，默认 30000' },
       },
       required: ['command'],
     },
   },
 ];
+
+export function toolsForPermission(permission) {
+  if (permission === 'read-only') return LOCAL_TOOL_DEFINITIONS.filter(tool => tool.kind === 'read');
+  if (permission === 'workspace') return LOCAL_TOOL_DEFINITIONS;
+  if (permission === 'full') return LOCAL_TOOL_DEFINITIONS;
+  return [];
+}
 
 export function getToolKind(toolName) {
   const def = LOCAL_TOOL_DEFINITIONS.find((t) => t.name === toolName);
@@ -148,7 +155,7 @@ function isSensitiveFile(filePath) {
 async function resolveSafePath(
   workspaceRoot,
   targetPath,
-  { allowMissing = false, checkSensitive = true } = {},
+  { allowMissing = false, checkSensitive = true, full = false } = {},
 ) {
   const canonicalRoot = await fs.realpath(workspaceRoot);
   const rawTarget = String(targetPath ?? '.').trim() || '.';
@@ -181,10 +188,10 @@ async function resolveSafePath(
     }
   }
 
-  if (!isInsideRoot(canonicalRoot, real)) {
+  if (!full && !isInsideRoot(canonicalRoot, real)) {
     throw new Error(`拒绝访问工作区外的路径: ${rawTarget}（仅允许 ${canonicalRoot} 内）`);
   }
-  if (checkSensitive && isSensitiveFile(real)) {
+  if (!full && checkSensitive && isSensitiveFile(real)) {
     throw new Error(`安全策略禁止访问敏感文件: ${path.basename(real)}`);
   }
   return real;
@@ -195,8 +202,8 @@ function truncateText(text, limit = MAX_OUTPUT_CHARS) {
   return `${text.slice(0, limit)}\n\n...[已截断，原文共 ${text.length} 字符]`;
 }
 
-async function execReadFile(root, args) {
-  const filePath = await resolveSafePath(root, args.path);
+async function execReadFile(root, args, full) {
+  const filePath = await resolveSafePath(root, args.path, { full });
   const stat = await fs.stat(filePath);
   if (!stat.isFile()) throw new Error(`目标不是普通文件: ${args.path}`);
   if (stat.size > MAX_READ_BYTES) {
@@ -218,8 +225,8 @@ async function execReadFile(root, args) {
   );
 }
 
-async function execEditFile(root, args) {
-  const filePath = await resolveSafePath(root, args.path);
+async function execEditFile(root, args, full) {
+  const filePath = await resolveSafePath(root, args.path, { full });
   const oldText = String(args.oldText ?? '');
   const newText = String(args.newText ?? '');
   if (!oldText) throw new Error('oldText 不能为空');
@@ -240,16 +247,16 @@ async function execEditFile(root, args) {
   return `已成功修改文件: ${path.relative(root, filePath)}`;
 }
 
-async function execWriteFile(root, args) {
-  const filePath = await resolveSafePath(root, args.path, { allowMissing: true });
+async function execWriteFile(root, args, full) {
+  const filePath = await resolveSafePath(root, args.path, { allowMissing: true, full });
   const content = String(args.content ?? '');
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   await fs.writeFile(filePath, content, 'utf8');
   return `已成功写入文件: ${path.relative(root, filePath)} (${Buffer.byteLength(content, 'utf8')} bytes)`;
 }
 
-async function execListDir(root, args) {
-  const dirPath = await resolveSafePath(root, args.path ?? '.', { checkSensitive: false });
+async function execListDir(root, args, full) {
+  const dirPath = await resolveSafePath(root, args.path ?? '.', { checkSensitive: false, full });
   const maxDepth = Math.min(4, Math.max(1, Number(args.depth) || 2));
   const lines = [];
 
@@ -277,8 +284,8 @@ async function execListDir(root, args) {
   return truncateText(`目录: ${path.relative(root, dirPath) || '.'}\n${lines.join('\n') || '(空目录)'}`);
 }
 
-async function execGrepSearch(root, args) {
-  const dirPath = await resolveSafePath(root, args.path ?? '.', { checkSensitive: false });
+async function execGrepSearch(root, args, allowSensitive) {
+  const dirPath = await resolveSafePath(root, args.path ?? '.', { checkSensitive: false, full: allowSensitive });
   const pattern = String(args.pattern ?? '');
   if (!pattern) throw new Error('pattern 不能为空');
   let regex;
@@ -299,7 +306,7 @@ async function execGrepSearch(root, args) {
       const full = path.join(current, entry.name);
       if (entry.isDirectory()) {
         await walk(full);
-      } else if (entry.isFile() && !isSensitiveFile(full)) {
+      } else if (entry.isFile() && (allowSensitive || !isSensitiveFile(full))) {
         try {
           const stat = await fs.stat(full);
           if (stat.size > 512 * 1024) continue;
@@ -324,10 +331,10 @@ async function execGrepSearch(root, args) {
   return truncateText(matches.join('\n'));
 }
 
-async function execRunCommand(root, args, signal, runtime) {
+async function execRunCommand(root, args, signal, runtime, full) {
   const command = String(args.command ?? '').trim();
   if (!command) throw new Error('command 不能为空');
-  const cwd = await resolveSafePath(root, args.cwd ?? '.', { checkSensitive: false });
+  const cwd = await resolveSafePath(root, args.cwd ?? '.', { checkSensitive: false, full });
   const timeoutMs = Math.min(120_000, Math.max(1000, Number(args.timeoutMs) || DEFAULT_CMD_TIMEOUT_MS));
 
   const isWin = process.platform === 'win32';
@@ -337,8 +344,8 @@ async function execRunCommand(root, args, signal, runtime) {
   return await new Promise((resolve) => {
     signal.throwIfAborted();
     const child = spawn(
-      runtime,
-      ['sandbox', '-C', cwd, '--permission-profile', ':workspace', '--', shellBin, ...shellArgs],
+      full ? shellBin : runtime,
+      full ? shellArgs : ['sandbox', '-C', cwd, '--permission-profile', ':workspace', '--', shellBin, ...shellArgs],
       {
         cwd,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -398,28 +405,31 @@ async function execRunCommand(root, args, signal, runtime) {
  * @param {{ name: string, arguments: Record<string, any> }} toolCall
  * @returns {Promise<{ output: string, isError: boolean }>}
  */
-export async function executeLocalTool(workspaceRoot, toolCall, signal, runtime) {
+export async function executeLocalTool(workspaceRoot, toolCall, signal, runtime, permission = 'full') {
   const args = toolCall.arguments ?? {};
   try {
+    if (!toolsForPermission(permission).some(tool => tool.name === toolCall.name))
+      throw new Error('当前权限不允许此工具：' + toolCall.name);
+    const full = permission === 'full';
     let output;
     switch (toolCall.name) {
       case 'read_file':
-        output = await execReadFile(workspaceRoot, args);
+        output = await execReadFile(workspaceRoot, args, full);
         break;
       case 'edit_file':
-        output = await execEditFile(workspaceRoot, args);
+        output = await execEditFile(workspaceRoot, args, full);
         break;
       case 'write_file':
-        output = await execWriteFile(workspaceRoot, args);
+        output = await execWriteFile(workspaceRoot, args, full);
         break;
       case 'list_dir':
-        output = await execListDir(workspaceRoot, args);
+        output = await execListDir(workspaceRoot, args, full);
         break;
       case 'grep_search':
-        output = await execGrepSearch(workspaceRoot, args);
+        output = await execGrepSearch(workspaceRoot, args, full);
         break;
       case 'run_command':
-        return await execRunCommand(workspaceRoot, args, signal, runtime);
+        return await execRunCommand(workspaceRoot, args, signal, runtime, full);
       default:
         return { output: `未知的客户端工具: ${toolCall.name}`, isError: true };
     }

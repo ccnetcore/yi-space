@@ -432,3 +432,39 @@ test('streamed incoming messages stay unread off-screen and clear when the conve
     await new Promise<void>((r) => server.close(() => r()));
   }
 });
+
+test('batch archives chat without project grouping and restores it from data management', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'YiSpace 批量归档聊天 '));
+  seed(root);
+  const app = await launch(root);
+  try {
+    const page = await app.firstWindow();
+    await menuAction(page, 'c0', '批量归档');
+    const picker = page.getByRole('dialog', { name: '批量归档' });
+    await expect(picker.locator('.archive-project-group')).toHaveCount(0);
+    await expect(picker.getByLabel('选择会话 小意')).toBeChecked();
+    await picker.getByLabel('选择会话 产品讨论组').check();
+    await picker.getByRole('button', { name: '归档所选会话' }).click();
+    await expect(picker).toHaveCount(0);
+    await expect(row(page, 'c0')).toHaveCount(0);
+    await expect(row(page, 'c1')).toHaveCount(0);
+    await expect(page.locator('.conversation-list-toolbar, .sidebar-footer')).toHaveCount(0);
+    await page.getByRole('button', { name: '设置菜单' }).click();
+    await page.getByRole('button', { name: '设置', exact: true }).click();
+    await page.getByRole('button', { name: '数据管理', exact: true }).click();
+    const archive = page.locator('.archive-data');
+    await archive.locator('summary').click();
+    await archive.getByLabel('全选当前列表').check();
+    await archive.getByRole('button', { name: /终端与桌面端/ }).click();
+    await archive.getByRole('button', { name: /聊天/ }).click();
+    await expect(archive.getByRole('button', { name: '删除所选会话' })).toBeDisabled();
+    await archive.getByLabel('全选当前列表').check();
+    await archive.getByRole('button', { name: '恢复所选会话' }).click();
+    await expect(archive.getByText('暂无归档会话')).toBeVisible();
+    await page.getByRole('button', { name: '关闭面板' }).click();
+    await expect(row(page, 'c0')).toBeVisible();
+    await expect(row(page, 'c1')).toBeVisible();
+  } finally {
+    await quit(app);
+  }
+});

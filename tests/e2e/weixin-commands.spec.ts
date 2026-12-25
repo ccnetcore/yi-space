@@ -31,6 +31,7 @@ test('WeChat answers questions and stops actual runtime; removal dialog and abou
       id: `f${n}`,
       call_id: `call${n}`,
       type: 'function_call',
+      namespace: 'mcp__chat',
       name: 'yibot_action',
       status: 'completed',
       arguments: JSON.stringify({ action: 'ask_user', text: n === 1 ? '需要哪个文件？' : '使用哪个日期？' }),

@@ -1,5 +1,5 @@
 export type ConnectionTargetKind = 'chat' | 'acp';
-export type ConnectionKind = 'weixin' | 'feishu';
+export type ConnectionKind = 'weixin' | 'feishu' | 'qqbot';
 export const WEIXIN_PUSH_LIMIT = 10;
 export interface FeishuEnvironment {
   node: string | null;
@@ -66,7 +66,7 @@ export interface ConnectionsSnapshot {
 }
 export const connectionLabels: Record<ConnectionStatus, string> = {
   draft: '待连接',
-  connecting: '扫码连接中',
+  connecting: '连接中',
   connected: '已连接',
   paused: '已暂停',
   expired: '登录已失效',
@@ -75,4 +75,5 @@ export const connectionLabels: Record<ConnectionStatus, string> = {
 export const connectionTools = [
   { kind: 'weixin' as const, name: '微信', description: '通过微信与空间中的 AI 会话交流', available: true },
   { kind: 'feishu' as const, name: '飞书', description: '连接机器人私聊或群内 @ 消息', available: true },
+  { kind: 'qqbot' as const, name: 'QQ 机器人', description: '连接 QQ 私聊与群聊中的机器人消息', available: true },
 ];

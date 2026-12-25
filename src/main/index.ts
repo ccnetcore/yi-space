@@ -8,6 +8,7 @@ import {
   dialog,
   Notification,
   session,
+  shell,
 } from 'electron';
 import { join, resolve } from 'node:path';
 import { existsSync } from 'node:fs';
@@ -16,10 +17,14 @@ import { resolveDataRoot } from './data-paths';
 import { Diagnostics, errorContext } from './diagnostics';
 import { CLIENT_USER_AGENT, clientRequestHeaders, configureClientUserAgent } from '../shared/client-identity';
 import { isYiSpaceCallback } from './yxai-auth';
+import { needsAdministratorInstall } from './windows-install';
+import { releasePage } from './release-source';
+import { HostManager } from './remote/host-manager';
 
 let window: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let service: Service;
+let hostManager: HostManager | undefined;
 let quitting = false;
 let noticed = false;
 let changedTimer: NodeJS.Timeout | undefined;
@@ -63,6 +68,24 @@ if (!app.requestSingleInstanceLock()) {
   app
     .whenReady()
     .then(async () => {
+      if (process.platform === 'win32' && app.isPackaged && await needsAdministratorInstall(process.execPath)) {
+        const { response } = await dialog.showMessageBox({
+          type: 'warning',
+          title: 'YiSpace 需要管理员权限安装',
+          message: '当前启动的是仅为此用户安装的 YiSpace。',
+          detail: '请运行新版安装包，并在 Windows 权限提示中确认。安装完成后，回到原 Windows 账号打开 YiSpace，即可继续使用原来的聊天记录和设置。',
+          buttons: ['打开安装包下载页', '退出'],
+          defaultId: 0,
+          cancelId: 1,
+        });
+        quitting = true;
+        try {
+          if (response === 0) await shell.openExternal(releasePage('default'));
+        } finally {
+          app.quit();
+        }
+        return;
+      }
       if (app.isPackaged) app.setAsDefaultProtocolClient('yispace');
       else if (process.defaultApp && process.argv[1])
         app.setAsDefaultProtocolClient('yispace', process.execPath, [resolve(process.argv[1])]);
@@ -71,8 +94,18 @@ if (!app.requestSingleInstanceLock()) {
         : resolve('node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe');
       if (!existsSync(runtime)) throw new Error('缺少打包的 Codex 运行时，请重新安装或运行 npm ci');
       service = new Service(dataRoot, runtime);
+      hostManager = new HostManager(service, dataRoot, (event, data) => {
+        if (!window || window.isDestroyed()) return;
+        if (event === 'changed') window.webContents.send('yispace:changed');
+        else if (event === 'work') window.webContents.send('yispace:work', data);
+        else if (event === 'terminal') window.webContents.send('yispace:terminal', data);
+        else if (event === 'host-status') window.webContents.send('yispace:host-status', data);
+      });
+      void hostManager.start();
       Menu.setApplicationMenu(null);
-      const iconPath = app.isPackaged ? join(__dirname, '../renderer/icon.png') : resolve('assets/icon.png');
+      const iconPath = app.isPackaged ? join(process.resourcesPath, 'icon.ico') : resolve('assets/icon.ico');
+      const windowIcon = nativeImage.createFromPath(iconPath);
+      if (windowIcon.isEmpty()) throw new Error(`无法加载 YiSpace 窗口图标：${iconPath}`);
       window = new BrowserWindow({
         width: 1280,
         height: 820,
@@ -81,7 +114,7 @@ if (!app.requestSingleInstanceLock()) {
         frame: false,
         backgroundColor: '#0a0a0a',
         title: 'YiSpace · 意空间',
-        icon: iconPath,
+        icon: windowIcon,
         show: false,
         webPreferences: {
           preload: join(__dirname, 'preload.js'),
@@ -91,6 +124,7 @@ if (!app.requestSingleInstanceLock()) {
           webSecurity: true,
         },
       });
+      window.setIcon(windowIcon);
       session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
       window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
       window.webContents.on('will-navigate', (event) => event.preventDefault());
@@ -126,6 +160,7 @@ if (!app.requestSingleInstanceLock()) {
         }
       });
       const notify = () => {
+        if (hostManager?.isRemote) return;
         if (changedTimer) return;
         changedTimer = setTimeout(() => {
           changedTimer = undefined;
@@ -135,16 +170,35 @@ if (!app.requestSingleInstanceLock()) {
       service.store.on('changed', notify);
       service.terminals.on('changed', notify);
       service.terminals.on('work-update', (id: string) => {
-        if (window && !window.isDestroyed()) window.webContents.send('yispace:work', id);
+        if (!hostManager?.isRemote && window && !window.isDestroyed()) window.webContents.send('yispace:work', id);
       });
       service.connections.on('changed', notify);
       service.terminals.on('data', (event) => {
-        if (window && !window.isDestroyed()) window.webContents.send('yispace:terminal', event);
+        if (!hostManager?.isRemote && window && !window.isDestroyed()) window.webContents.send('yispace:terminal', event);
       });
       service.updater.on('changed', notify);
+      let updateNotification: Notification | undefined;
+      service.updater.on('reminder', (version: string) => {
+        if (!window || window.isDestroyed() || (window.isVisible() && !window.isMinimized()) || !Notification.isSupported()) return;
+        updateNotification?.close();
+        updateNotification = new Notification({ title: 'YiSpace 有新版本', body: `v${version} 已发布，点击查看更新。` });
+        updateNotification.on('click', () => {
+          if (window?.isMinimized()) window.restore();
+          window?.show();
+          window?.focus();
+        });
+        updateNotification.show();
+      });
+      service.updater.on('changed', () => {
+        if (!service.updater.state.reminder && updateNotification) {
+          updateNotification.close();
+          updateNotification = undefined;
+        }
+      });
       service.authorization.on('changed', notify);
       service.updater.on('installing', () => {
         quitting = true;
+        void hostManager?.stop();
         service.connections.stop();
         service.plugins.cancel();
         service.scheduler.dispose();
@@ -183,7 +237,7 @@ if (!app.requestSingleInstanceLock()) {
             void requestQuit();
             return { ok: true };
           }
-          const value = await service.call(method, input);
+          const value = await hostManager!.call(method, input);
           return { ok: true, value };
         } catch (error) {
           service.logs.write('error', 'operation.failed', {
@@ -203,13 +257,13 @@ if (!app.requestSingleInstanceLock()) {
         Menu.buildFromTemplate([
           { label: '打开 YiSpace', click: () => window?.show() },
           { type: 'separator' },
-          { label: '退出 YiSpace', click: () => void requestQuit() },
+          { label: '退出 YiSpace', click: () => app.exit(0) },
         ]),
       );
       const devUrl = process.env.YISPACE_DEV_URL || process.env.YIBOT_DEV_URL;
       if (devUrl && !app.isPackaged) await window.loadURL(devUrl);
       else await window.loadFile(join(__dirname, '../renderer/index.html'));
-      if (app.isPackaged) void service.updater.check().catch(() => {});
+      service.updater.startPolling();
     })
     .catch((error) => {
       new Diagnostics(join(dataRoot, 'logs')).write('error', 'app.start_failed', errorContext(error));
@@ -251,6 +305,7 @@ async function requestQuit() {
   service?.scheduler.dispose();
   await service?.terminals.dispose();
   service?.codexImport.dispose();
+  await hostManager?.stop();
   quitting = true;
   app.quit();
 }
@@ -260,6 +315,8 @@ app.on('before-quit', (event) => {
   void requestQuit();
 });
 app.on('will-quit', () => {
+  void hostManager?.stop();
+  service?.updater.stopPolling();
   service?.authorization.cancel();
   service?.connections.stop();
   service?.store.close();
@@ -272,4 +329,11 @@ process.on('uncaughtException', (error) => {
     errorContext(error),
   );
   if (service) void service.scheduler.stopAll();
+});
+process.on('unhandledRejection', (reason) => {
+  (service?.logs ?? new Diagnostics(join(dataRoot, 'logs'))).write(
+    'error',
+    'app.unhandled_rejection',
+    errorContext(reason),
+  );
 });

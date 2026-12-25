@@ -36,6 +36,16 @@ test('Antigravity native ACP and terminal keep the same history in both directio
     const input = desktop.getByLabel('ACP 编程指令');
     await expect.poll(async () => (await snapshot()).terminals[0]?.sessionId, { timeout: 20000 }).toBeTruthy();
     const record = (await snapshot()).terminals[0];
+    for (const [from, to, mode] of [
+      ['完全访问', '默认审批', 'default'], ['默认审批', '接受编辑', 'accept-edits'],
+      ['接受编辑', '计划模式', 'plan'], ['计划模式', '完全访问', '--dangerously-skip-permissions'],
+    ]) {
+      await desktop.getByRole('button', { name: '审批行为：' + from }).click();
+      await page.locator('.permission-picker:popover-open').getByRole('button', { name: to, exact: true }).click();
+      await expect(desktop.getByRole('button', { name: '审批行为：' + to })).toBeEnabled();
+      await expect.poll(async () => (await snapshot()).terminals[0].acpPermission).toBe(mode);
+      expect((await snapshot()).terminals[0].sessionId).toBe(record.sessionId);
+    }
     await input.fill('Reply OK');
     await input.press('Enter');
     await expect(desktop.getByRole('alert')).toBeVisible({ timeout: 20000 });
@@ -63,6 +73,12 @@ test('Antigravity native ACP and terminal keep the same history in both directio
     await expect.poll(async () => (await snapshot()).terminalProcesses[1]?.command, { timeout: 15000 }).toBe('agy --conversation ' + record.sessionId + ' --dangerously-skip-permissions');
     await page.getByRole('button', { name: '切换到桌面端' }).click();
     await expect(page.getByRole('region', { name: 'Antigravity CLI ACP 工作区' }).filter({ visible: true }).getByText('Reply OK', { exact: true })).toBeVisible({ timeout: 15000 });
+    await page.locator('.acp-workspace:visible').getByRole('button', {name:'新建对话'}).click();
+    await expect(page.locator('.acp-workspace:visible').getByRole('heading', {name:'在这个工作区开始编程'})).toBeVisible({timeout:15000});
+    const fresh = (await snapshot()).terminals[2];
+    expect(fresh).toMatchObject({engine:'antigravity', projectId:record.projectId});
+    expect(fresh.sessionId).toBeTruthy();
+    expect(fresh.sessionId).not.toBe(record.sessionId);
   } finally {
     await app.close();
   }

@@ -1,0 +1,496 @@
+.cap-tabs,
+.native-row,
+.native-search,
+.cap-chips {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cap-tabs {
+  border: 1px solid var(--line);
+  padding: 3px;
+  background: var(--side);
+  border-radius: 10px;
+  gap: 2px;
+  flex-wrap: wrap;
+}
+.cap-tabs button {
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  padding: 7px 13px;
+  border-radius: 7px;
+  font-weight: 500;
+}
+.cap-tabs button[aria-pressed='true'] {
+  color: var(--text);
+  background: var(--panel);
+  box-shadow: 0 1px 4px #0002;
+}
+.native-row {
+  flex-wrap: wrap;
+  margin: 12px 0;
+}
+.native-row button,
+.native-toolbar-actions button,
+.native-detail-actions button,
+.native-detail-path button,
+.cap-chips button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.native-manager {
+  width: 100%;
+}
+.native-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.native-toolbar-top,
+.native-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.native-toolbar-top > select {
+  margin-left: auto;
+}
+.native-manager select,
+.native-detail select {
+  max-width: 260px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--input);
+  color: var(--text);
+}
+.native-path {
+  display: block;
+  font-family: Consolas, monospace;
+}
+.native-manager small,
+.cap-picker small,
+.native-empty {
+  color: var(--muted);
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+}
+.native-search {
+  flex: 1;
+  min-width: 160px;
+  height: 36px;
+  margin: 0;
+  box-sizing: border-box;
+  background: var(--input);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 0 12px;
+  color: var(--muted);
+}
+.native-search:focus-within {
+  border-color: var(--accent);
+}
+.native-search svg {
+  flex: none;
+  display: block;
+}
+.native-search input {
+  margin: 0;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  background: none;
+  border: 0;
+  padding: 0;
+  font-size: 0.87rem;
+  line-height: 1.2;
+  outline: none;
+  box-shadow: none;
+}
+.native-toolbar-actions > button {
+  height: 36px;
+  padding: 0 13px;
+}
+.native-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  align-items: stretch;
+}
+@container (max-width: 780px) {
+  .native-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (max-width: 480px) {
+  .native-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.native-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 14px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease,
+    opacity 0.15s ease;
+}
+.native-entry:hover {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  box-shadow: 0 4px 16px #0001;
+}
+.native-entry.is-disabled {
+  opacity: 0.76;
+}
+.native-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.native-card-icon {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--side);
+  color: var(--accent);
+}
+.native-card-title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.native-card-title strong {
+  font-size: 0.94rem;
+  font-weight: 600;
+  line-height: 1.3;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.native-card-switch {
+  flex: none;
+}
+.native-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  line-height: 1.45;
+  border: 1px solid var(--line);
+  background: var(--subtle);
+  color: var(--muted);
+}
+.native-badge.ok {
+  color: var(--success, var(--accent));
+  border-color: color-mix(in srgb, var(--success, var(--accent)) 28%, transparent);
+  background: color-mix(in srgb, var(--success, var(--accent)) 9%, transparent);
+}
+.native-badge.warn {
+  color: var(--warning, #b7791f);
+  border-color: color-mix(in srgb, var(--warning, #b7791f) 32%, transparent);
+  background: color-mix(in srgb, var(--warning, #b7791f) 10%, transparent);
+}
+.native-card-desc {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  color: var(--muted);
+  min-height: 2.5em;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.native-card-footer {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.native-card-footer > small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: Consolas, monospace;
+  font-size: 0.73rem;
+}
+.native-detail-cue {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+.native-entry:hover .native-detail-cue,
+.plugin-card:hover .native-detail-cue {
+  color: var(--accent);
+}
+.native-empty {
+  margin: 18px 0;
+  text-align: center;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  padding: 36px 14px;
+}
+
+.native-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.native-detail-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.native-detail-badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.native-meta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--side);
+  color: var(--text);
+  font-size: 0.76rem;
+}
+.native-detail-path {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--side);
+}
+.native-detail-path small {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: Consolas, monospace;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+.native-detail-path button {
+  flex: none;
+  font-size: 0.78rem;
+}
+.native-detail-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.native-detail-actions .native-detail-remove {
+  margin-left: auto;
+}
+.native-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.native-detail-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.native-detail-section-head > span {
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+.native-detail-section-head > small {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.native-detail-loading {
+  margin: 0;
+  padding: 24px;
+  text-align: center;
+  color: var(--muted);
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+}
+.native-test-result {
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--success, var(--accent)) 35%, var(--line));
+  background: color-mix(in srgb, var(--success, var(--accent)) 8%, var(--side));
+  font-size: 0.8rem;
+}
+.native-test-result strong {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--success, var(--accent));
+}
+.native-test-result pre {
+  margin: 0;
+  max-height: 150px;
+  overflow: auto;
+  font: 12px/1.5 Consolas, monospace;
+  white-space: pre-wrap;
+}
+.native-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.native-editor textarea,
+.native-preview {
+  width: 100%;
+  padding: 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--side);
+  font:
+    13px/1.6 Consolas,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+}
+.native-preview {
+  max-height: 48vh;
+  margin: 0;
+}
+.native-editor textarea {
+  min-height: 260px;
+  background: var(--input);
+  resize: vertical;
+}
+.native-editor-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+.native-manager [role='alert'],
+.native-detail [role='alert'],
+.native-editor [role='alert'] {
+  margin: 0;
+  color: var(--danger);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.82rem;
+}
+.cap-chips {
+  flex: none;
+  gap: 5px;
+  overflow-x: auto;
+  padding: 3px 0;
+}
+.cap-chips button {
+  flex: none;
+  background: var(--subtle);
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font-size: 0.77rem;
+}
+.cap-picker [role=option] > svg {
+  flex-shrink: 0;
+}
+.cap-picker {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 95;
+  width: min(440px, 100%);
+  max-height: min(360px, 47vh);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  box-shadow: var(--shadow);
+  background: var(--panel);
+}
+.cap-picker .cap-tabs {
+  align-self: stretch;
+}
+.cap-picker .cap-tabs button {
+  flex: 1;
+  padding: 5px 8px;
+  justify-content: center;
+  font-size: 0.8rem;
+}
+.cap-picker [role='listbox'] {
+  min-height: 0;
+  overflow: auto;
+}
+.cap-picker [role='option'] {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  padding: 9px;
+  color: var(--text);
+}
+.cap-picker [role='option'] span {
+  min-width: 0;
+  flex: 1;
+}
+.cap-picker [role='option'] :is(strong, small) {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.cap-picker [role='option'] strong {
+  font-weight: 500;
+  font-size: 0.85rem;
+}
+.cap-picker [role='option'][aria-selected='true'],
+.cap-picker [role='option']:enabled:hover {
+  background: var(--subtle);
+}
+.cap-picker > small {
+  padding: 3px 6px;
+  font-size: 0.71rem;
+}

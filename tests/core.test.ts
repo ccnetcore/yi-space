@@ -1,9 +1,12 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store, id } from '../src/main/store';
 import { Scheduler, routeTargets, overlaps } from '../src/main/scheduler';
+import { AcpTaskService } from '../src/main/acp-tasks';
+import { chatDelegationTargets } from '../src/shared/acp-tasks';
+import { markTaskResultsRead, taskCenterItems, taskNotifications } from '../src/shared/task-center';
 import { createSchedule } from '../src/main/schedules';
 import { normalizeBaseUrl, endpoint, classifyError } from '../src/main/provider';
 import { defaultGroupName } from '../src/shared/conversation';
@@ -160,6 +163,199 @@ afterEach(async () => {
   }
   fixtures.length = 0;
 });
+
+describe('desktop to chat delegation', () => {
+  let service: AcpTaskService;
+  afterEach(() => service.stop());
+
+  function desktop(targets: string[]) {
+    const setup = fixture();
+    const { store, scheduler } = setup;
+    store.mutate((state) => {
+      state.terminals.push({
+        id: 'desktop',
+        name: '主控',
+        mode: 'acp',
+        engine: 'codex',
+        projectId: 'project',
+        workspace: setup.root,
+        createdAt: 1,
+        updatedAt: 1,
+      });
+    });
+    const reports: string[] = [];
+    service = new AcpTaskService(store, {
+      chat: scheduler,
+      view: () => ({
+        activeInputId: 'turn',
+        connected: true,
+        working: true,
+        queued: [],
+        entries: [],
+        queuePaused: false,
+      }),
+      create: async () => {
+        throw new Error('unexpected desktop');
+      },
+      submit: async (actorId, text, inputId) => {
+        reports.push(text);
+        service.started(actorId, inputId);
+      },
+      remove: async () => {
+        throw new Error('unexpected desktop cancellation');
+      },
+      reorder: async () => {
+        throw new Error('unexpected desktop reorder');
+      },
+    });
+    service.start();
+    service.selectChats('desktop', 'turn', targets);
+    const delegate = (targetId: string, requestId?: string) =>
+      service.create('desktop', {
+        targetId,
+        requestId,
+        title: '审查',
+        prompt: '检查文档',
+        acceptance: '给出结论',
+      });
+    return { ...setup, delegate, reports };
+  }
+
+  it('routes only selected targets, reuses a contact chat and mirrors questions and the final result once', async () => {
+    const { store, scheduler, runtimes, delegate, reports, root } = desktop(['contact:B']);
+    await expect(delegate('conversation:direct')).rejects.toThrow('本轮 @');
+    const task = await delegate('contact:B', 'request');
+    expect((await delegate('contact:B', 'request')).id).toBe(task.id);
+    expect(store.state.messages).toHaveLength(1);
+    expect(store.state.messages[0]).toMatchObject({
+      desktopCreator: '主控',
+      text: '检查文档\n\n验收要求\n给出结论',
+    });
+    await tick();
+    expect(store.state.acpTasks[0].status).toBe('running');
+    expect(store.state.runs[0].agentId).toBe('B');
+    expect(runtimes[0].options.instructions).toContain('不要自行合入主工作区');
+    action(runtimes[0], 'ask_user', '哪份文档？');
+    expect(store.state.acpTasks[0]).toMatchObject({ status: 'waiting', waitReason: 'question' });
+    expect(reports).toHaveLength(0);
+    scheduler.respond(store.state.interactions[0].id, { text: '设计文档' });
+    await tick();
+    finishText(runtimes[0], '审查通过');
+    await expect.poll(() => reports.length).toBe(1);
+    expect(reports[0]).toContain('审查通过');
+    expect(store.state.acpTasks[0]).toMatchObject({ status: 'completed', delivery: { state: 'delivered' } });
+    const reopened = new Store(root);
+    try {
+      expect(reopened.state.acpTasks[0].delivery).toEqual(store.state.acpTasks[0].delivery);
+    } finally {
+      reopened.close();
+    }
+    const second = await delegate('contact:B');
+    expect(second.chat?.conversationId).toBe(task.chat?.conversationId);
+    service.finished('desktop', 'turn', { status: 'completed' }, '');
+    await expect(delegate('contact:B')).rejects.toThrow('本轮 @');
+  });
+
+  it('keeps the chosen direct chat, lets the group leader coordinate, and counts each delegation once', async () => {
+    const { store, scheduler, runtimes, delegate, reports } = desktop([
+      'conversation:private',
+      'conversation:group',
+    ]);
+    store.mutate((state) => {
+      state.conversations[1].replyMode = 'mentions';
+    });
+    const direct = await delegate('conversation:private');
+    const group = await delegate('conversation:group');
+    expect(direct.chat?.conversationId).toBe('private');
+    expect(group.chat?.kind).toBe('group');
+    expect(store.state.messages[1].mentions).toEqual(['A']);
+    await tick();
+    finishText(runtimes[0], '私聊结果');
+    await tick();
+    action(runtimes[1], 'handoff', '请核对', ['B']);
+    await tick();
+    finishText(runtimes[1], '等待核对');
+    await tick();
+    expect(reports).toHaveLength(1);
+    finishText(runtimes[2], '核对完成');
+    await tick();
+    expect(reports).toHaveLength(1);
+    finishText(runtimes[3], '汇总结论');
+    await expect.poll(() => reports.length).toBe(2);
+    expect(reports[1]).toContain('汇总结论');
+    scheduler.send({ conversationId: 'direct', text: '独立聊天任务', createTask: true });
+    expect(taskCenterItems(store.state, '')).toHaveLength(3);
+    expect(taskCenterItems(store.state, '主控')).toHaveLength(2);
+    expect(taskCenterItems(store.state, 'GROUP').map((item) => item.task.id)).toEqual([group.id]);
+    const notifications = taskNotifications(store.state);
+    expect(notifications.total).toBe(2);
+    expect(notifications.desktop.size).toBe(2);
+    expect(notifications.chat.size).toBe(0);
+    const seen = new Set([notifications.desktop.get(group.id)!]);
+    store.mutate(state => markTaskResultsRead(state, seen));
+    expect(taskNotifications(store.state).total).toBe(1);
+    await tick();
+    finishText(runtimes.at(-1)!, '聊天任务已完成');
+    await tick();
+    expect(taskNotifications(store.state).chat.size).toBe(1);
+    expect(taskNotifications(store.state).total).toBe(2);
+    store.mutate(state => {
+      const reply = state.messages.findLast(message => message.conversationId === 'direct' && message.sender === 'agent')!;
+      state.conversations.find(room => room.id === 'direct')!.readSeq = reply.seq;
+      state.messages.push({ ...reply, id: 'empty', seq: reply.seq + 1, runtimeItemId: 'empty', text: '' });
+    });
+    expect(taskNotifications(store.state).chat.size).toBe(0);
+    const retried = structuredClone(store.state);
+    retried.acpTasks.find(task => task.id === group.id)!.attempt++;
+    markTaskResultsRead(retried, seen);
+    expect(taskNotifications(retried).desktop.size).toBe(2);
+  });
+
+  it('cancels only the linked queue entry, then retries on the same chat task', async () => {
+    const { store, scheduler, runtimes, delegate, reports } = desktop(['conversation:direct']);
+    scheduler.send({ conversationId: 'direct', text: '占用' });
+    await tick();
+    const task = await delegate('conversation:direct');
+    await service.cancel('desktop', task.id);
+    expect(store.state.deliveries[1].state).toBe('discarded');
+    expect(store.state.queues).toHaveLength(0);
+    expect(runtimes[0].cancelled).toBe(false);
+    finishText(runtimes[0], '完成');
+    await expect.poll(() => reports.length).toBe(1);
+    await service.retry('desktop', task.id);
+    await tick();
+    expect(store.state.acpTasks[0]).toMatchObject({ attempt: 2, status: 'running' });
+    expect(store.state.tasks).toHaveLength(1);
+    runtimes[1].emit({ type: 'done', status: 'failed', error: '模拟失败' });
+    await expect.poll(() => reports.length).toBe(2);
+    expect(reports[1]).toContain('模拟失败');
+  });
+
+  it('excludes archived, scheduled and deleted targets and rolls back invalid submissions', async () => {
+    const { store, delegate } = desktop([
+      'conversation:direct',
+      'conversation:group',
+      'contact:C',
+      'contact:D',
+    ]);
+    store.mutate((state) => {
+      state.conversations[0].archivedAt = Date.now();
+      state.conversations[1].scheduleId = 'job';
+      state.agents[2].deleted = true;
+      state.provider.hasKey = false;
+    });
+    const keys = chatDelegationTargets(store.state).map((target) => target.key);
+    expect(keys).toContain('conversation:private');
+    for (const target of ['conversation:direct', 'conversation:group', 'contact:C']) {
+      expect(keys).not.toContain(target);
+      await expect(delegate(target)).rejects.toThrow();
+    }
+    await expect(delegate('contact:D')).rejects.toThrow('API Key');
+    expect(store.state.conversations).toHaveLength(3);
+    expect(store.state.tasks).toHaveLength(0);
+    expect(store.state.acpTasks).toHaveLength(0);
+  });
+});
 it.each(['shared', 'separate'] as const)('dispatches scheduled turns with %s history, a cap and crash-safe persistence', async mode => {
   const { root, store, scheduler, runtimes } = fixture();
   const first = Date.now() + 86400000;
@@ -173,9 +369,12 @@ it.each(['shared', 'separate'] as const)('dispatches scheduled turns with %s his
   scheduler.dispatchSchedules(first + 301000);
   await tick();
   expect(runtimes).toHaveLength(1);
+  expect(taskNotifications(store.state).total).toBe(0);
   finishText(runtimes[0], '第一次完成');
   await tick();
   expect(store.state.schedules[0].history[0].status).toBe('completed');
+  expect(taskNotifications(store.state).total).toBe(1);
+  const firstReply = store.state.messages.findLast(message => message.sender === 'agent')!;
   store.mutate(s => { s.schedules[0].paused = true; });
   scheduler.dispatchSchedules(first + 360000);
   expect(store.state.schedules[0].history).toHaveLength(1);
@@ -188,9 +387,17 @@ it.each(['shared', 'separate'] as const)('dispatches scheduled turns with %s his
   scheduler.dispatchSchedules(first + 1000000);
   const job = store.state.schedules[0];
   expect(job.history.map(row => row.status)).toEqual(['completed', 'completed']);
+  expect(taskNotifications(store.state).schedules.get(job.id)).toBe(2);
+  store.mutate(state => {
+    state.conversations.find(room => room.id === firstReply.conversationId)!.readSeq = firstReply.seq;
+  });
+  expect(taskNotifications(store.state).entries).toEqual(new Set([job.history[1].id]));
   expect(new Set(job.history.map(row => row.conversationId)).size).toBe(mode === 'shared' ? 1 : 2);
   const reopened = new Store(root);
-  try { expect(reopened.state.schedules[0]).toEqual(job); } finally { reopened.close(); }
+  try {
+    expect(reopened.state.schedules[0]).toEqual(job);
+    expect(taskNotifications(reopened.state).total).toBe(1);
+  } finally { reopened.close(); }
 });
 it('keeps a completed run deletable while its runtime finishes closing', async () => {
   const { store, scheduler, runtimes } = fixture();
@@ -268,18 +475,21 @@ describe('provider URL and errors', () => {
     expect(runtimes[3].options.reasoningEffort).toBe('default');
     expect(runtimes[3].options.threadId).toBeUndefined();
   });
-  it('preserves /v1 and custom paths, only completes verified yxai domain', () => {
+  it('preserves /v1 and custom paths, allows http/https, only completes verified yxai domain', () => {
     expect(normalizeBaseUrl('https://yxai.chat')).toBe('https://yxai.chat/v1');
+    expect(normalizeBaseUrl('http://host.test/v1/')).toBe('http://host.test/v1');
+    expect(normalizeBaseUrl('http://192.168.1.10:8080/v1')).toBe('http://192.168.1.10:8080/v1');
     expect(endpoint('https://host.test/v1/', 'responses')).toBe('https://host.test/v1/responses');
+    expect(endpoint('http://host.test/v1/', 'responses')).toBe('http://host.test/v1/responses');
     expect(endpoint('https://host.test/custom/gateway', 'responses')).toBe(
       'https://host.test/custom/gateway/responses',
     );
     expect(endpoint('https://host.test', 'responses')).toBe('https://host.test/responses');
   });
-  it('rejects ambiguous endpoints, insecure remote URLs and credentials', () => {
+  it('rejects ambiguous endpoints, unsupported protocols and credentials', () => {
     for (const base of [
       'host.test',
-      'http://host.test',
+      'ftp://host.test',
       'https://user:secret@host.test',
       'https://host.test/v1/responses',
       'https://host.test?secret=key',
@@ -850,6 +1060,64 @@ describe('durable scheduling', () => {
     await tick();
     expect(runtimes).toHaveLength(2);
   });
+  it.each([false, true])('keeps one ordered group message and sends each member only their assignments (task=%s)', async createTask => {
+    const { store, scheduler, runtimes } = fixture();
+    const names = ['软件工程师', '项目经理', 'UIUX设计'];
+    store.mutate(state => {
+      names.forEach((name, index) => { state.agents[index].name = name; });
+    });
+    const text = '@项目经理，你去进行规划并管理整个开发流程\n@UIUX设计，你去设计页面\n@软件工程师，你根据他们的规划来进行开发\n@项目经理，最后验收';
+    const label = '@UIUX设计';
+    const message = scheduler.send({ conversationId: 'group', createTask, text,
+      inlineMentions: [{ id: 'C', start: text.indexOf(label), label }] });
+    await tick();
+    expect(store.state.messages.filter(item => item.sender === 'user')).toHaveLength(1);
+    expect(message.text).toBe(text);
+    expect(message.mentions).toEqual(['B', 'C', 'A']);
+    expect(message.inlineMentions?.map(ref => ref.id)).toEqual(['B', 'C', 'A', 'B']);
+    expect(store.state.deliveries.map(item => item.agentId)).toEqual(['B', 'C', 'A']);
+    expect(store.state.tasks).toHaveLength(createTask ? 3 : 0);
+    const parts = [['你去进行规划并管理整个开发流程', '最后验收'], ['你去设计页面'], ['你根据他们的规划来进行开发']];
+    expect(runtimes).toHaveLength(3);
+    runtimes.forEach((runtime, index) => {
+      const input = JSON.parse(runtime.inputs[0].text);
+      expect(input.newMessages[0]).toMatchObject({ id: message.id, text, assignedInstructions: parts[index] });
+      expect(input.actingMemberId).toBe(message.mentions[index]);
+      expect(input.participationContract).toContain('assignedInstructions');
+      if (createTask) {
+        expect(input.newMessages[0].taskId).toBe(input.assignedTask.id);
+        expect(input.assignedTask.goal).toBe(parts[index].join('\n'));
+      }
+    });
+  });
+  it('binds identical names by ID, rejects stale ranges and keeps joint task coordination', () => {
+    const { store, scheduler } = fixture();
+    store.mutate(state => { state.agents[2].name = 'B'; });
+    const text = '前言@B：看设计\n@B：看开发';
+    const inlineMentions = [{ id: 'C', label: '@B', start: 2 }, { id: 'B', label: '@B', start: text.lastIndexOf('@') }];
+    const send = (refs: typeof inlineMentions) => scheduler.send({ conversationId: 'group', text, inlineMentions: refs });
+    expect(() => send([...inlineMentions].reverse())).toThrow('提及位置');
+    expect(() => send([{ ...inlineMentions[0], id: 'D' }])).toThrow('提及位置');
+    expect(() => send([{ ...inlineMentions[0], id: 'absent' }])).toThrow('提及位置');
+    expect(() => send([{ ...inlineMentions[0], start: 1 }])).toThrow('提及位置');
+    expect(store.state.messages).toHaveLength(0);
+    expect(send(inlineMentions).mentions).toEqual(['C', 'B']);
+    expect(store.state.deliveries.map(item => item.assignedInstructions)).toEqual([['看设计'], ['看开发']]);
+    scheduler.send({ conversationId: 'group', text: '@D @A 一起整理', createTask: true });
+    expect(store.state.tasks.map(task => task.agentId)).toEqual(['D']);
+    expect(store.state.tasks[0].collaboration?.members).toEqual(['D', 'A']);
+  });
+  it('keeps pasted UTF-16 offsets, ignores quoted and code examples, and combines repeated instructions', () => {
+    const { scheduler, store } = fixture();
+    const text = '🙂 `@B` “@C” user@example.com\n> @D 例子\n＠A，规划\n@A，验收';
+    const message = scheduler.send({ conversationId: 'group', text });
+    expect(message.inlineMentions).toEqual([
+      { id: 'A', label: '＠A', start: text.indexOf('＠A') },
+      { id: 'A', label: '@A', start: text.indexOf('@A') },
+    ]);
+    expect(store.state.deliveries).toHaveLength(1);
+    expect(store.state.deliveries[0].assignedInstructions).toEqual(['规划', '验收']);
+  });
   it('fans out chat mentions, then routes only completed replies to their addressees', async () => {
     const { store, scheduler, runtimes } = fixture();
     expect(routeTargets(store.state, 'group', [])).toEqual(['A']);
@@ -867,6 +1135,41 @@ describe('durable scheduling', () => {
     expect(JSON.parse(runtimes[2].inputs[0].text).originalUserMessage.text).toBe('@B @C 各自检查');
     expect(store.state.tasks).toHaveLength(0);
     expect(store.state.conversations.find(c => c.id === 'group')?.leaderId).toBe('A');
+  });
+  it('shares a custom relay quota across tool invitations and final mentions, and resets it on new input', async () => {
+    const { store, scheduler, runtimes } = fixture();
+    store.mutate(s => { s.conversations.find(c => c.id === 'group')!.autoRelayLimit = 2; });
+    const first = scheduler.send({ conversationId: 'group', text: '开始' });
+    await tick();
+    action(runtimes[0], 'handoff', '请 B 接手', ['B']);
+    finishText(runtimes[0], '已移交');
+    await tick();
+    finishText(runtimes[1], '@C @D 请复核。');
+    await tick();
+    expect(store.state.deliveries.filter(d => d.rootMessageId === first.id).map(d => d.agentId)).toEqual(['B', 'C']);
+    finishText(runtimes[2], '@A 请复核。');
+    await tick();
+    expect(runtimes).toHaveLength(3);
+    const second = scheduler.send({ conversationId: 'group', text: '再讨论一次' });
+    await tick();
+    finishText(runtimes[3], '@D 请检查。');
+    await tick();
+    expect(store.state.deliveries.at(-1)).toMatchObject({ rootMessageId: second.id, agentId: 'D' });
+  });
+  it.each([
+    { limit: undefined, expected: 6 }, { limit: null, expected: 8 },
+    { limit: 7, expected: 7 }, { limit: 0, expected: 0 },
+  ])('relays up to the selected group limit ($limit)', async ({ limit, expected }) => {
+    const { store, scheduler, runtimes } = fixture();
+    store.mutate(s => { s.conversations.find(c => c.id === 'group')!.autoRelayLimit = limit; });
+    const initial = scheduler.send({ conversationId: 'group', text: '讨论' });
+    await tick();
+    for (let n = 0; n < 8 && runtimes[n]; n++) {
+      finishText(runtimes[n], n % 2 === 0 ? '@B 继续。' : '@A 继续。');
+      await tick();
+    }
+    expect(store.state.deliveries.filter(d => d.rootMessageId === initial.id)).toHaveLength(expected);
+    expect(runtimes).toHaveLength(1 + expected);
   });
   it('validates typed room addressees before storing or dispatching a message', () => {
     const { store, scheduler } = fixture();
@@ -950,6 +1253,32 @@ describe('durable scheduling', () => {
     expect(runtimes[1].options.instructions).toContain('shared-memory');
     expect(runtimes[1].options.home).not.toBe(runtimes[0].options.home);
   });
+  it('restores concurrent group work after clearing a shared workspace', async () => {
+    const { store, scheduler, runtimes, root } = fixture();
+    store.mutate((state) => {
+      state.settings.concurrency = 5;
+      state.conversations.find((room) => room.id === 'group')!.workspace = root;
+    });
+    const sendWork = () => {
+      for (const member of ['A', 'B', 'C'])
+        scheduler.send({ conversationId: 'group', text: 'work', mentions: [member] });
+    };
+    sendWork();
+    await tick();
+    expect(runtimes).toHaveLength(1);
+    expect(() => scheduler.restoreMemberWorkspaces('group')).toThrow('请先停止');
+    for (let index = 0; index < 3; index++) {
+      expect(runtimes[index].options.cwd).toBe(root);
+      finishText(runtimes[index], 'done');
+      await tick();
+    }
+    scheduler.restoreMemberWorkspaces('group');
+    sendWork();
+    await tick();
+    expect(runtimes.slice(3).map((runtime) => runtime.options.cwd)).toEqual(
+      ['A', 'B', 'C'].map((member) => join(root, member)),
+    );
+  });
   it('serializes shared/nested workspaces but allows different ones', async () => {
     const { store, scheduler, runtimes } = fixture();
     store.mutate((s) => {
@@ -965,6 +1294,80 @@ describe('durable scheduling', () => {
     expect(overlaps('C:\\project', 'C:\\project\\nested')).toBe(true);
     expect(overlaps('C:\\project', 'C:\\project-two')).toBe(false);
   });
+  it('locks all configured group workspaces and clears their context when restoring member directories', async () => {
+    const { store, scheduler, runtimes, root } = fixture();
+    const primary = realpathSync(join(root, 'B'));
+    const secondary = realpathSync(join(root, 'A'));
+    const originalFingerprint = scheduler.fingerprint('group', 'B');
+    store.mutate((state) => {
+      const group = state.conversations.find((room) => room.id === 'group')!;
+      group.workspace = primary;
+      group.additionalWorkspaces = [secondary];
+    });
+    expect(scheduler.fingerprint('group', 'B')).not.toBe(originalFingerprint);
+    scheduler.send({ conversationId: 'group', text: 'build', mentions: ['B'] });
+    scheduler.send({ conversationId: 'direct', text: 'wait on overlapping secondary workspace' });
+    await tick();
+    expect(runtimes).toHaveLength(1);
+    expect(runtimes[0].options).toMatchObject({ cwd: primary, additionalDirectories: [secondary] });
+    expect(runtimes[0].options.instructions).toContain(JSON.stringify(secondary));
+    expect(store.state.runs[0].additionalWorkspaces).toEqual([secondary]);
+    finishText(runtimes[0], 'done');
+    await tick();
+    expect(runtimes[1].options.cwd).toBe(secondary);
+    expect(runtimes[1].options.additionalDirectories).toBeUndefined();
+    finishText(runtimes[1], 'done');
+    await tick();
+    scheduler.restoreMemberWorkspaces('group');
+    expect(scheduler.fingerprint('group', 'B')).toBe(originalFingerprint);
+    scheduler.send({ conversationId: 'group', text: 'again', mentions: ['B'] });
+    await tick();
+    expect(runtimes[2].options.additionalDirectories).toBeUndefined();
+    expect(runtimes[2].options.instructions).not.toContain(JSON.stringify(secondary));
+  });
+
+  it('does not follow a configured additional workspace that has been redirected', async () => {
+    const { store, scheduler, runtimes, root } = fixture();
+    const primary = realpathSync(join(root, 'A'));
+    const redirect = join(realpathSync(root), 'redirected');
+    symlinkSync(join(root, 'B'), redirect, 'junction');
+    store.mutate((state) => {
+      const group = state.conversations.find((room) => room.id === 'group')!;
+      group.workspace = primary;
+      group.additionalWorkspaces = [redirect];
+    });
+    scheduler.send({ conversationId: 'group', text: 'do not start' });
+    await tick();
+    expect(runtimes).toHaveLength(0);
+    expect(store.state.deliveries[0]).toMatchObject({ state: 'failed', error: expect.stringContaining(redirect) });
+  });
+
+  it('accepts result files in additional workspaces but not through a link to another workspace', async () => {
+    const { store, scheduler, runtimes, root } = fixture();
+    const primary = realpathSync(join(root, 'A'));
+    const secondary = realpathSync(join(root, 'B'));
+    const outside = join(root, 'C');
+    const result = join(secondary, 'artifact.txt');
+    writeFileSync(result, 'allowed');
+    writeFileSync(join(outside, 'private.txt'), 'outside');
+    symlinkSync(outside, join(secondary, 'link'), 'junction');
+    store.mutate((state) => {
+      const group = state.conversations.find((room) => room.id === 'group')!;
+      group.workspace = primary;
+      group.additionalWorkspaces = [secondary];
+    });
+    scheduler.send({ conversationId: 'group', text: 'attach result' });
+    await tick();
+    const report = (path: string) => runtimes[0].emit({
+      type: 'interaction', requestId: ++actionId, method: 'item/tool/call',
+      payload: { tool: 'yibot_action', arguments: { action: 'report_result', text: 'result', files: [path] } },
+    });
+    report(join(secondary, 'link', 'private.txt'));
+    expect(store.state.attachments).toHaveLength(0);
+    report(result);
+    expect(store.state.attachments).toMatchObject([{ name: 'artifact.txt', result: true }]);
+  });
+
   it('completes delivered results automatically but never completes empty or unfinished work', async () => {
     const { store, scheduler, runtimes } = fixture();
     scheduler.send({ conversationId: 'direct', text: 'build result', createTask: true });
@@ -1301,6 +1704,21 @@ describe('durable scheduling', () => {
     expect(reopened.state.deliveries[0].state).toBe('uncertain');
     expect(reopened.state.queues[0].paused).toBe(true);
     reopened.close();
+  });
+  it('recovers the first thread when the first prompt receipt is lost', async () => {
+    const f = fixture();
+    const start = vi.spyOn(FakeRuntime.prototype, 'start').mockImplementationOnce(async function (this: FakeRuntime) {
+      this.emit({ type: 'thread', threadId: 'first-thread' });
+      throw new Error('lost receipt');
+    });
+    try {
+      f.scheduler.send({ conversationId: 'direct', text: 'possible side effect' });
+      await vi.waitFor(() => expect(f.store.state.deliveries[0].state).toBe('uncertain'));
+      expect(f.store.state.mappings[0]).toMatchObject({ threadId: 'first-thread', lastSeq: 0 });
+      f.scheduler.resume('direct', 'A', 'continue', true);
+      await vi.waitFor(() => expect(f.store.state.deliveries[0].state).toBe('accepted'));
+      expect(f.runtimes[1].options.threadId).toBe('first-thread');
+    } finally { start.mockRestore(); }
   });
   it('does not retain paused empty queues after completed work, shutdown or restart', async () => {
     const f = fixture();

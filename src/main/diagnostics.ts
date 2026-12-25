@@ -37,8 +37,10 @@ export function redactLog(value: string, secrets: string[] = []) {
 // Error messages may contain command output or model input. Keep diagnostic codes
 // and stack locations, never copy their free-form bodies into shareable logs.
 export function errorContext(error: unknown) {
-  const e = error instanceof Error ? error : new Error('Unknown error');
-  const message = e.message;
+  const e = error instanceof Error ? error : undefined;
+  const cause = e?.cause;
+  const causedBy = cause instanceof Error ? cause : undefined;
+  const message = `${e?.message ?? String(error ?? 'Unknown error')} ${causedBy?.message ?? ''}`;
   const category =
     /HTTP\s*\d{3}/i.exec(message)?.[0] ??
     /\b(?:EACCES|EPERM|ENOENT|ENOSPC|ECONNREFUSED|ECONNRESET|ETIMEDOUT)\b/.exec(message)?.[0] ??
@@ -48,18 +50,18 @@ export function errorContext(error: unknown) {
         ? 'permission'
         : /存储|数据库|保存|磁盘/i.test(message)
           ? 'storage'
-          : e.name === 'ZodError'
+          : e?.name === 'ZodError'
             ? 'validation'
             : 'operation');
   return {
-    errorType: e.name,
+    errorType: e?.name ?? 'RuntimeError',
     category,
-    frames:
-      e.stack
-        ?.split('\n')
-        .filter((line) => /^\s+at\s/.test(line))
-        .slice(0, 5)
-        .join('\n') ?? '',
+    errorCode: e && 'code' in e && (typeof e.code === 'string' || typeof e.code === 'number') ? e.code : undefined,
+    stack: [e?.stack, causedBy?.stack]
+      .filter(Boolean)
+      .flatMap((stack) => stack!.split('\n').slice(1))
+      .slice(0, 40)
+      .join('\n'),
   };
 }
 export class Diagnostics {
@@ -67,6 +69,8 @@ export class Diagnostics {
   private lastPruned = '';
   private lastError = '';
   private repeats = new Map<string, number>();
+  private readonly cleanupTimer: NodeJS.Timeout;
+  private reportError?: (record: Record<string, unknown>) => Promise<void>;
   constructor(
     readonly defaultDirectory: string,
     directory?: string,
@@ -79,6 +83,10 @@ export class Diagnostics {
     } catch {
       this.lastError = '日志目录不可写，请更换保存位置。';
     }
+    this.cleanupTimer = setInterval(() => {
+      try { this.prune(true); } catch { /* Cleanup must not interrupt application work. */ }
+    }, 6 * 60 * 60 * 1000);
+    this.cleanupTimer.unref();
   }
   setDirectory(path: string) {
     const directory = resolve(path);
@@ -104,6 +112,9 @@ export class Diagnostics {
     this.write('info', 'logs.location_changed');
     return directory;
   }
+  setErrorReporter(reporter: (record: Record<string, unknown>) => Promise<void>) {
+    this.reportError = reporter;
+  }
   write(level: 'info' | 'error', event: string, details: Record<string, unknown> = {}) {
     try {
       const key = `${event}:${JSON.stringify(details)}`;
@@ -115,24 +126,26 @@ export class Diagnostics {
       this.prune();
       const safe: Record<string, unknown> = {};
       for (const [key, value] of Object.entries(details)) {
-        if (/token|key|password|content|prompt|text|command|script|code|payload|arguments/i.test(key))
+        if (key !== 'errorCode' && /token|key|password|content|prompt|text|command|script|code|payload|arguments/i.test(key))
           continue;
         if (typeof value === 'string') safe[key] = redactLog(value, this.secrets());
         else if (typeof value === 'boolean' || typeof value === 'number') safe[key] = value;
       }
+      const record = { at: new Date().toISOString(), level, event, ...safe };
       appendFileSync(
         join(this.directory, `yispace-${dateName(new Date())}.log`),
-        `${JSON.stringify({ at: new Date().toISOString(), level, event, ...safe })}\n`,
+        `${JSON.stringify(record)}\n`,
         { mode: 0o600 },
       );
+      if (level === 'error') void this.reportError?.(record).catch(() => {});
       this.lastError = '';
     } catch {
       this.lastError = '日志写入失败，请检查保存位置和磁盘空间。';
     }
   }
-  private prune() {
+  private prune(force = false) {
     const today = dateName(new Date());
-    if (this.lastPruned === today) return;
+    if (!force && this.lastPruned === today) return;
     mkdirSync(this.directory, { recursive: true });
     const oldest = new Date();
     oldest.setDate(oldest.getDate() - 6);

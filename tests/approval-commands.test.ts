@@ -7,7 +7,7 @@ import {
   matchesCommandPattern,
   commandPatternMatches,
 } from '../src/main/permissions';
-import { approvalDisplay, approvalCommands, applicationCall } from '../src/main/tool-approval';
+import { approvalDisplay, approvalCommands } from '../src/main/tool-approval';
 import { emptyState } from '../src/main/store';
 import { createHash } from 'node:crypto';
 
@@ -98,19 +98,6 @@ describe('exec approval identity and visible operations', () => {
   });
 });
 
-it('only unwraps a complete literal single application call', () => {
-  expect(
-    applicationCall('exec', {
-      input: 'text(await tools.yibot_action({action:"report_result",text:"done"}));',
-    }),
-  ).toMatchObject({ tool: 'yibot_action' });
-  for (const input of [
-    'await tools.yibot_action({action:"report_result",text:"done"}); other();',
-    'await tools.yibot_action({text: getText()});',
-    'const x = await tools.yibot_action({text:"x"});',
-  ])
-    expect(applicationCall('exec', { input })).toBeUndefined();
-});
 it('normalizes direct and wrapped command identity without changing execution options', () => {
   expect(key('await tools.exec_command({cmd:"Get-Date",login:false});')).toBe(
     commandGrantKey(

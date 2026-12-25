@@ -1,0 +1,168 @@
+diff --git a/node_modules/@agentclientprotocol/codex-acp/dist/index.js b/node_modules/@agentclientprotocol/codex-acp/dist/index.js
+index bb4c464..34c3ab6 100644
+--- a/node_modules/@agentclientprotocol/codex-acp/dist/index.js
++++ b/node_modules/@agentclientprotocol/codex-acp/dist/index.js
+@@ -37686,7 +37686,7 @@ var AcpV2PromptKeys = class {
+     return this.inserted.has(messageId);
+   }
+   submit(messageId, signal, insert) {
+-    if (this.inserted.has(messageId)) return Promise.resolve({ messageId });
++    if (this.inserted.has(messageId) && process.env.YISPACE_CHAT_ACP !== "1") return Promise.resolve({ messageId });
+     let entry = this.pending.get(messageId);
+     if (!entry) {
+       const controller2 = new AbortController();
+@@ -37726,7 +37726,10 @@ function toV2IdleState(response, failure3) {
+   const state = {
+     state: "idle",
+     ...response.usage != null ? { usage: response.usage } : {},
+-    ...response._meta != null ? { _meta: response._meta } : {}
++    ...process.env.YISPACE_CHAT_ACP === "1" && response.usage != null ? { _meta: {
++      ...response._meta,
++      yispace: { ...(response._meta?.yispace ?? {}), tokenUsage: response.usage }
++    } } : response._meta != null ? { _meta: response._meta } : {}
+   };
+   if (failure3 != null && response.stopReason !== "cancelled") return { ...state, stopReason: "error", error: failure3 };
+   switch (response.stopReason) {
+@@ -41073,6 +41076,7 @@ ${params.turnId}`;
+         return this.createReasoningDeltaEvent(notification.params);
+       case "item/reasoning/textDelta":
+         this.completeRetryIncidentOnTurnProgress(notification.params.threadId);
++        if (process.env.YISPACE_CHAT_ACP === "1") return null;
+         return this.createReasoningDeltaEvent(notification.params);
+       case "item/reasoning/summaryPartAdded":
+         this.completeRetryIncidentOnTurnProgress(notification.params.threadId);
+@@ -41409,7 +41413,7 @@ ${event.details}` : event.summary;
+     this.streamsFor(threadId).agentMessagePhases.set(item.id, item.phase);
+   }
+   createCompletedReasoningEvent(item) {
+-    const parts = item.summary.length > 0 ? item.summary : item.content;
++    const parts = item.summary.length > 0 || process.env.YISPACE_CHAT_ACP === "1" ? item.summary : item.content;
+     const text = parts.filter((part) => part.length > 0).join("\n\n");
+     if (text.length === 0) {
+       return null;
+@@ -45586,6 +45590,33 @@ var CodexAcpClient = class _CodexAcpClient {
+     }
+     return null;
+   }
++  async retainedChatTurn(sessionId, messageId) {
++    const client = this.codexClient;
++    const { thread } = await client.threadRead({ threadId: sessionId });
++    const receipt = (turn, items) => {
++      const committed = items.some(item => item.type === "mcpToolCall" && item.server === "chat" && item.tool === "yibot_action"
++        && item.status === "completed" && item.result?._meta?.["yispace/terminal"] === true);
++      return { turnId: turn.id, status: committed ? "completed" : turn.status, error: committed ? undefined : turn.error?.message,
++        messages: items.filter(item => item.type === "agentMessage").map(({ id, text, phase }) => ({ id, text, phase })) };
++    };
++    if (thread.historyMode !== "paginated") {
++      const { thread: stored } = await client.threadRead({ threadId: sessionId, includeTurns: true });
++      const turn = stored.turns.find(turn => turn.items.some(item => item.type === "userMessage" && item.clientId === messageId));
++      if (turn) return receipt(turn, turn.items);
++    } else {
++      if (!this.chatTurnIds?.has(messageId)) await this.readRetainedPromptIds(sessionId);
++      const turnId = this.chatTurnIds?.get(messageId);
++      for await (const page of client.threadTurnPages({ threadId: sessionId, sortDirection: "desc", itemsView: "notLoaded", limit: 100 })) {
++        const turn = page.find(turn => turn.id === turnId);
++        if (!turn) continue;
++        const relevant = [];
++        for await (const items of client.threadItemPages(sessionId, { turnId }))
++          relevant.push(...items.filter(item => item.type === "agentMessage" || item.type === "mcpToolCall" && item.server === "chat" && item.tool === "yibot_action"));
++        return receipt(turn, relevant);
++      }
++    }
++    throw new Error("The accepted chat message no longer has a recorded turn");
++  }
+   /** Read IDs from the same history that backs ACP replay, without publishing any of it. */
+   async readRetainedPromptIds(sessionId) {
+     const ids = /* @__PURE__ */ new Set();
+@@ -45599,7 +45630,17 @@ var CodexAcpClient = class _CodexAcpClient {
+     try {
+       const { thread } = await this.codexClient.threadRead({ threadId: sessionId });
+       if (thread.historyMode === "paginated") {
+-        for await (const items of this.codexClient.threadItemPages(sessionId)) record2(items);
++        if (process.env.YISPACE_CHAT_ACP === "1") {
++          this.chatTurnIds = new Map();
++          for await (const entries of this.codexClient.threadItemEntryPages(sessionId)) {
++            for (const { item, turnId } of entries) {
++              if (item.type === "userMessage" && item.clientId && isKeyedPromptId(item.clientId)) {
++                ids.add(item.clientId);
++                this.chatTurnIds.set(item.clientId, turnId);
++              }
++            }
++          }
++        } else for await (const items of this.codexClient.threadItemPages(sessionId)) record2(items);
+       } else {
+         const { thread: stored } = await this.codexClient.threadRead({ threadId: sessionId, includeTurns: true });
+         for (const turn of stored.turns) record2(turn.items);
+@@ -45719,6 +45760,14 @@ var CodexAcpClient = class _CodexAcpClient {
+     };
+   }
+   async resolveSessionInstructions(request, previous, creating = false) {
++    if (process.env.YISPACE_CHAT_ACP === "1") {
++      const { hooks } = await listCodexHooks(this.codexClient, request.cwd);
++      const hook = hooks.find(h => h.eventName === "preModelRequest" && h.handlerType === "mcpTool"
++        && h.server === "chat" && h.tool === "yispace_before_model_request");
++      if (!hook || !hook.enabled || (hook.trustStatus !== "trusted" && !await trustCodexHooks(this.codexClient, request.cwd, [hook]))) {
++        throw new Error("Cannot initialize the YiSpace chat completion hook");
++      }
++    }
+     const text = clientSystemPromptText(request.systemPrompt);
+     if (text === void 0) {
+       if (!creating) return previous;
+@@ -46294,6 +46343,9 @@ function buildPromptItems(prompt) {
+       case "text":
+         return { type: "text", text: block.text, text_elements: [] };
+       case "image": {
++        if (process.env.YISPACE_CHAT_ACP === "1" && !block.data && block.uri?.startsWith("file:")) {
++          return { type: "localImage", path: fileURLToPath(block.uri) };
++        }
+         const url2 = isSupportedImageUrl(block.uri) ? block.uri : imageDataUrl(block);
+         return { type: "image", url: url2 };
+       }
+@@ -54231,6 +54283,7 @@ var CodexAcpServer = class {
+       steering: {
+         supported: true
+       },
++      ...process.env.YISPACE_CHAT_ACP === "1" ? { yispaceChat: 1 } : {},
+       [SESSION_READ_META_KEY]: sessionReadCapability(),
+       ...this.capabilities.airClient ? {
+         [JETBRAINS_META_KEY]: {
+@@ -57609,7 +57662,7 @@ You have been logged out. Please try again.`);
+     return content;
+   }
+   createReasoningUpdates(item) {
+-    const parts = item.summary.length > 0 ? item.summary : item.content;
++    const parts = item.summary.length > 0 || process.env.YISPACE_CHAT_ACP === "1" ? item.summary : item.content;
+     const messageId = item.id;
+     return parts.map((text) => createAgentTextThoughtChunk(text, messageId));
+   }
+@@ -58058,6 +58111,10 @@ You have been logged out. Please try again.`);
+       try {
+         if (findRetained && await withRequestCancellation(findRetained(), waiting)) {
+           void reservation.wait.then(() => reservation.release());
++          if (process.env.YISPACE_CHAT_ACP === "1") {
++            const retained = await this.codexAcpClient.retainedChatTurn(sessionId, messageId);
++            return { messageId, _meta: { yispace: { retained } } };
++          }
+           return { messageId };
+         }
+         if (reservation.needsWait && await this.steerOrWaitForV2Prompt(request, messageId, reservation, promptKind.kind === "prompt", waiting)) {
+@@ -58147,7 +58204,9 @@ You have been logged out. Please try again.`);
+         if (messageSent && startedTurn?.cursor) {
+           await this.publishCursor(session, beforeUserMessageCursorUpdate(startedTurn.turnId, messageId));
+         }
+-        resolve({ messageId });
++        resolve(process.env.YISPACE_CHAT_ACP === "1" && startedTurn
++          ? { messageId, _meta: { yispace: { turnId: startedTurn.turnId } } }
++          : { messageId });
+         if (startedTurn?.adopted) {
+           return;
+         }
+@@ -58921,7 +58980,7 @@ You have been logged out. Please try again.`);
+     sessionState.promptTokenUsage = new PromptTokenUsage(startTotal);
+   }
+   buildPromptUsage(sessionState) {
+-    const usage = sessionState.promptTokenUsage?.usage() ?? null;
++    const usage = sessionState.promptTokenUsage?.usage() ?? sessionState.lastTokenUsage;
+     return usage === null ? null : toPromptUsage(usage);
+   }
+   /**

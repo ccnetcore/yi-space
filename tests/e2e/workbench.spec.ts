@@ -144,13 +144,13 @@ test('PowerShell Codex terminal, independent session persistence, file tree, Git
       )
       .toContain('fixture default');
     await page.locator('.tree-entry').filter({hasText:'fixture.png'}).dragTo(page.locator('.terminal-surface'));
-    await expect(page.locator('.xterm-rows')).toContainText('Image #1');
+    await expect(page.locator('.xterm-rows')).toContainText('fixture.png');
     await app.evaluate(({clipboard},data)=>{
       clipboard.read=async()=>[{types:['image/png'],getType:async()=>new Blob([Buffer.from(data,'base64')],{type:'image/png'})}] as any;
     },png.toString('base64'));
     await page.locator('.xterm-helper-textarea').focus();
     await page.keyboard.press('Control+v');
-    await expect(page.locator('.xterm-rows')).toContainText('Image #2');
+    await expect(page.locator('.xterm-rows')).toContainText('Image #1');
     await page.keyboard.type('hello fixture', { delay: 60 });
     await page.keyboard.press('Enter');
     const progress = page.locator('.project-session.selected');
@@ -167,7 +167,7 @@ test('PowerShell Codex terminal, independent session persistence, file tree, Git
         { timeout: 30000 },
       )
       .toContain('TERMINAL_FIXTURE_REPLY');
-    expect(receivedImages).toBe(2);
+    expect(receivedImages).toBe(1);
     expect(
       (await page.evaluate((id) => window.yispace.call<any>('terminal.buffer', id), terminalId)).data,
     ).toMatch(/\x1b\[38;5;/);
@@ -211,6 +211,7 @@ test('PowerShell Codex terminal, independent session persistence, file tree, Git
     await page.getByRole('button', { name: '提交记录', exact: true }).click();
     await expect(page.locator('.git-history')).toContainText('UI initial');
     await page.locator('.git-history button').first().click();
+    await page.locator('.git-history .commit-files').getByTitle('文件 [一].txt', { exact: true }).click();
     await expect(page.locator('.git-diff')).toContainText('content');
     await page.screenshot({ path: test.info().outputPath(`${packaged ? 'packaged-' : ''}git-workbench.png`) });
     await page.getByRole('button',{name:'终端与桌面端',exact:true}).click();
@@ -232,10 +233,11 @@ test('PowerShell Codex terminal, independent session persistence, file tree, Git
     await panel.getByRole('button',{name:'提交已暂存更改'}).click();
     await expect(panel.locator('.history-row').first()).toContainText('Sidebar commit');
     await panel.locator('.history-row').first().click();
+    await panel.locator('.commit-files').getByTitle('source-test.md', { exact: true }).click();
     await expect(diffView).toContainText('+changes for sidebar');
     await expect(diffView.getByRole('button',{name:'并排对比'})).toHaveAttribute('aria-pressed','true');
     await expect(diffView.locator('.split .added')).toContainText('changes for sidebar');
-    await page.getByRole('button',{name:'关闭对比 Sidebar commit'}).click();
+    await page.getByRole('button',{name:/^关闭对比 source-test\.md · [a-f0-9]+$/}).click();
     await panel.getByRole('button',{name:'同步',exact:true}).click();
     await expect(panel.getByRole('status')).toContainText('同步完成');
     expect(execFileSync('git',['--git-dir',remote,'log','--all','-1','--format=%s'],{encoding:'utf8'}).trim()).toBe('Sidebar commit');

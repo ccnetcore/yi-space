@@ -57,9 +57,30 @@ export type PanelWidthKey =
   | 'connectionsList'
   | 'members';
 export interface Settings {
+  desktopAcpDefaults?: Partial<Record<import('./work-engines').WorkEngine, {
+    model: string;
+    reasoningEffort: ReasoningEffort;
+  }>>;
   terminalTabs?: { ids: string[]; selected?: string };
+  gitProjectGroups?: string[];
   autoStartBuiltinPlugins?: boolean;
+  capabilityStates?: Record<string, boolean>;
+  managedCapabilities?: {
+    id: string;
+    encryptedConfig?: string;
+    engine: import('./work-engines').WorkEngine;
+    kind: 'skill' | 'mcp';
+    projectId?: string;
+    name: string;
+    description: string;
+    config?:
+      | { command: string; args?: string[]; env?: Record<string, string> }
+      | { url: string; headers?: Record<string, string> };
+    directory?: string;
+    folder?: string;
+  }[];
   updateSource?: UpdateSource;
+  ignoredUpdateVersions?: string[];
   onboarded: boolean;
   workspaceRoot: string;
   concurrency: number;
@@ -115,6 +136,8 @@ export interface Conversation {
   members: string[];
   leaderId: string;
   replyMode?: 'leader' | 'mentions' | 'all';
+  /** Per user message: undefined uses the original limits, null allows unlimited chat relays. */
+  autoRelayLimit?: number | null;
   createdAt: number;
   updatedAt: number;
   readSeq: number;
@@ -129,6 +152,7 @@ export interface Conversation {
   remark?: string;
   nickname?: string;
   workspace?: string;
+  additionalWorkspaces?: string[];
   codexImport?: { sourceKey: string; sourceId: string; agentId: string; importedAt: number };
   scheduleId?: string;
   commandGrants?: {
@@ -162,6 +186,8 @@ export interface Attachment {
   result?: boolean;
 }
 export interface Message {
+  capabilityIds?: string[];
+  capabilityNames?: string[];
   id: string;
   conversationId: string;
   seq: number;
@@ -174,16 +200,20 @@ export interface Message {
   kind: 'text' | 'pat' | 'task' | 'system';
   attachments: string[];
   mentions: string[];
+  inlineMentions?: import('./mentions').InlineMention[];
   quote?: { messageId: string; summary: string };
   taskId?: string;
   runId?: string;
   runtimeItemId?: string;
   interactionId?: string;
   taskAction?: TaskAction;
+  desktopCreator?: string;
   source?: { kind: import('./connections').ConnectionKind; connectionId: string };
 }
 export interface Delivery {
+  assignedInstructions?: string[];
   handoffChain?: string[];
+  handoffDepth?: number;
   rootMessageId?: string;
   id: string;
   messageId: string;
@@ -222,6 +252,7 @@ export interface Task {
   createdAt: number;
   updatedAt: number;
   resultRunId?: string;
+  readResultKey?: string;
   waitReason?: string;
   continuationResetAt?: number;
   executionMode?: ExecutionMode;
@@ -242,6 +273,7 @@ export interface Run {
   model: string;
   reasoningEffort?: ReasoningEffort;
   workspace: string;
+  additionalWorkspaces?: string[];
   threadId?: string;
   turnId?: string;
   startedAt: number;
@@ -331,9 +363,11 @@ export interface AppState {
   handoffs: Handoff[];
   terminalProjects: TerminalProject[];
   terminals: TerminalRecord[];
+  acpTasks: import('./acp-tasks').AcpTask[];
   repositories: GitRepository[];
 }
 export interface UpdateState {
+  reminder?: boolean;
   source?: UpdateSource;
   status: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'installing' | 'error';
   version?: string;
@@ -354,12 +388,14 @@ export interface AuthorizationState {
 }
 export interface Snapshot extends AppState {
   dataRoot: string;
+  homeDir?: string;
   appVersion: string;
   runtimeVersion: string;
   update: UpdateState;
   authorization?: AuthorizationState;
   terminalProcesses: TerminalProcess[];
   connections?: ConnectionsSnapshot;
+  hostContext?: import('./remote-host').HostContext;
 }
 export interface Bridge {
   filePath(file: File): string;
@@ -368,6 +404,7 @@ export interface Bridge {
   onWindowActive(callback: (active: boolean) => void): () => void;
   onWorkUpdate(callback: (id: string) => void): () => void;
   onTerminal(callback: (event: TerminalEvent) => void): () => void;
+  onHostStatus(callback: (context: import('./remote-host').HostContext) => void): () => void;
 }
 export const liveStatuses: RunStatus[] = [
   'queued',
@@ -379,6 +416,8 @@ export const liveStatuses: RunStatus[] = [
   'stopping',
 ];
 export const statusLabels: Record<string, string> = {
+  waiting: '等待中',
+  needs_review: '需确认',
   queued: '排队中',
   starting: '正在输入中',
   thinking: '正在思考',

@@ -5,9 +5,13 @@ import { join } from 'node:path';
 export class Vault {
   private path: string;
   private skillsPath: string;
+  private githubMcpPath: string;
+  private gitlabMcpPath: string;
   constructor(root: string) {
     this.path = join(root, 'config', 'credentials.bin');
     this.skillsPath = join(root, 'config', 'yxai-skills.bin');
+    this.githubMcpPath = join(root, 'config', 'github-mcp.bin');
+    this.gitlabMcpPath = join(root, 'config', 'gitlab-mcp.bin');
   }
   private read(path: string) {
     if (!existsSync(path)) return '';
@@ -33,6 +37,18 @@ export class Vault {
     const file = join(this.path, '..', 'tencent-docs.bin');
     if (value) this.write(file, value); else rmSync(file, { force: true });
   }
+  getGitHubMcpToken() { return this.read(this.githubMcpPath); }
+  getGitLabMcpConfig() { return this.read(this.gitlabMcpPath); }
+  saveGitLabMcpConfig(value: string) {
+    if (value) this.write(this.gitlabMcpPath, value);
+    else {
+      rmSync(this.gitlabMcpPath, { force: true });
+      rmSync(`${this.gitlabMcpPath}.tmp`, { force: true });
+    }
+  }
+  saveGitHubMcpToken(value: string) {
+    if (value) this.write(this.githubMcpPath, value); else rmSync(this.githubMcpPath, { force: true });
+  }
   set(key: string) {
     this.clearSkillsKey();
     this.write(this.path, key);
@@ -56,6 +72,9 @@ export class Vault {
   clear() {
     this.clearSkillsKey();
     rmSync(this.path, { force: true });
+    this.saveGitLabMcpConfig('');
     rmSync(`${this.path}.tmp`, { force: true });
+    rmSync(this.githubMcpPath, { force: true });
+    rmSync(`${this.githubMcpPath}.tmp`, { force: true });
   }
 }

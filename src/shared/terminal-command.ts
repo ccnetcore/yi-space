@@ -81,7 +81,7 @@ export function parseTerminalArguments(text: string) {
   const args = splitArguments(text.trim());
   for (let i = 0; i < args.length; i++) {
     const argument = args[i];
-    if (i === 0 && !argument.startsWith('-')) throw new Error('只需填写参数，例如 --model gpt-6.2-sol');
+    if (i === 0 && !argument.startsWith('-')) throw new Error('只需填写参数，例如 --model gpt-6.3-astra');
     if (subcommands.has(argument) || argument === '--')
       throw new Error('启动和恢复命令由系统生成，请只追加参数');
     if (/^(?:--cd(?:=|$)|-C|--last(?:=|$)|--all(?:=|$))/.test(argument))

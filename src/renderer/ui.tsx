@@ -1,11 +1,24 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { X, Bot, FolderOpen, Download } from 'lucide-react';
+import {
+  useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode,
+} from 'react';
+import { createPortal } from 'react-dom';
+import { X, Bot, FolderOpen, Download, ZoomIn, ZoomOut, Maximize } from 'lucide-react';
 import type { Attachment, Interaction } from '../shared/types';
 import { statusLabels } from '../shared/types';
 import { FileGlyph, fileSize } from './file-card';
 import { CopyButton } from './copy-button';
+import { useImageZoom } from './use-image-zoom';
 import { avatarImage, defaultAvatar } from '../shared/presets';
 export type Act = (method: string, input?: unknown) => Promise<any>;
+export function TaskResultBadge({ count }: { count: number }) {
+  if (!count) return null;
+  const label = `${count} 个已完成任务待查看`;
+  return (
+    <i className="unread task-result-badge" role="img" aria-label={label} title={label}>
+      {count > 99 ? '99+' : count}
+    </i>
+  );
+}
 export function Avatar({ value = defaultAvatar, size = 42 }: { value?: string; size?: number }) {
   const image = avatarImage(value);
   return (
@@ -45,12 +58,14 @@ export function Modal({
   children,
   onClose,
   wide = false,
+  hideHeader = false,
   className = '',
 }: {
   title: string;
   children: ReactNode;
   onClose: () => void;
   wide?: boolean;
+  hideHeader?: boolean;
   className?: string;
 }) {
   const backdrop = useRef<HTMLDivElement>(null);
@@ -60,7 +75,7 @@ export function Modal({
         e.key === 'Escape' &&
         !e.defaultPrevented &&
         [...document.querySelectorAll('.modal-backdrop')].at(-1) === backdrop.current &&
-        !document.querySelector('[popover]:popover-open, select:open')
+        !document.querySelector('[popover]:popover-open:not([popover="manual"]), select:open')
       ) {
         e.preventDefault();
         onClose();
@@ -83,12 +98,14 @@ export function Modal({
         aria-modal="true"
         aria-label={title}
       >
-        <header className="modal-header">
-          <h2>{title}</h2>
-          <IconButton title="关闭面板" onClick={onClose}>
-            <X size={20} />
-          </IconButton>
-        </header>
+        {!hideHeader && (
+          <header className="modal-header">
+            <h2>{title}</h2>
+            <IconButton title="关闭面板" onClick={onClose}>
+              <X size={20} />
+            </IconButton>
+          </header>
+        )}
         {children}
       </section>
     </div>
@@ -137,23 +154,141 @@ export function Empty({ title, detail, children }: { title: string; detail?: str
 export function Badge({ status }: { status: string }) {
   return <span className={`badge ${status}`}>{statusLabels[status] ?? status}</span>;
 }
-export function AttachmentView({ attachment, act }: { attachment: Attachment; act: Act }) {
+
+type PreviewImage = { src: string; name: string; width: number; height: number };
+
+function ImagePreview({ image, onClose }: { image: PreviewImage; onClose: () => void }) {
+  const zoom = useImageZoom(image.width, image.height);
+  const { scale, left, top } = zoom.view;
+  const viewport = zoom.viewport;
+  const toolbar = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const trigger = document.activeElement;
+    viewport.current?.focus();
+    return () => {
+      if (trigger instanceof HTMLElement) trigger.focus({ preventScroll: true });
+    };
+  }, [viewport]);
+
+  function handleKey(event: ReactKeyboardEvent) {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.key === 'Tab') {
+      const first = toolbar.current?.querySelector<HTMLButtonElement>('button:enabled');
+      if (event.shiftKey && event.target === first) viewport.current?.focus();
+      else if (!event.shiftKey && event.target === viewport.current) first?.focus();
+      else return;
+    } else if (event.key === '+' || event.key === '=') zoom.zoomIn();
+    else if (event.key === '-') zoom.zoomOut();
+    else if (event.key === '0') zoom.reset();
+    else if (event.key === 'ArrowLeft') zoom.pan(60, 0);
+    else if (event.key === 'ArrowRight') zoom.pan(-60, 0);
+    else if (event.key === 'ArrowUp') zoom.pan(0, 60);
+    else if (event.key === 'ArrowDown') zoom.pan(0, -60);
+    else return;
+    event.preventDefault();
+  }
+
+  return createPortal(
+    <Modal title="图片预览" className="image-preview" hideHeader onClose={onClose}>
+      <header className="modal-header" ref={toolbar} onKeyDown={handleKey}>
+        <h2 title={image.name}>{image.name}</h2>
+        <IconButton title="缩小" onClick={zoom.zoomOut} disabled={!zoom.canZoomOut}>
+          <ZoomOut size={18} />
+        </IconButton>
+        <output>{Number((scale * 100).toFixed(scale < 0.1 ? 1 : 0))}%</output>
+        <IconButton title="放大" onClick={zoom.zoomIn} disabled={!zoom.canZoomIn}>
+          <ZoomIn size={18} />
+        </IconButton>
+        <IconButton title="原始大小" onClick={zoom.actualSize}>
+          1:1
+        </IconButton>
+        <IconButton title="复位（适应窗口）" onClick={zoom.reset}>
+          <Maximize size={18} />
+        </IconButton>
+        <IconButton title="关闭图片预览" onClick={onClose}>
+          <X size={20} />
+        </IconButton>
+      </header>
+      <div
+        ref={viewport}
+        className="image-viewport"
+        data-pannable={zoom.canPan}
+        tabIndex={0}
+        aria-label="滚轮缩放，拖动查看，双击切换原始大小与适应窗口"
+        onKeyDown={handleKey}
+        onWheel={zoom.wheel}
+        onDoubleClick={scale === 1 ? zoom.reset : zoom.actualSize}
+        onPointerDown={zoom.startDrag}
+        onPointerMove={zoom.moveDrag}
+      >
+        <img
+          src={image.src}
+          alt={image.name}
+          draggable={false}
+          style={{ transform: `translate(${left}px, ${top}px) scale(${scale})` }}
+        />
+      </div>
+    </Modal>,
+    document.body,
+  );
+}
+
+export function ConversationImage({ src, name, onError, imageClassName }: {
+  src: string;
+  name: string;
+  onError: () => void;
+  imageClassName?: string;
+}) {
+  const thumbnail = useRef<HTMLImageElement>(null);
+  const [preview, setPreview] = useState<PreviewImage>();
+  return (
+    <>
+      <button
+        type="button"
+        className="image-button"
+        aria-label={`预览图片 ${name}`}
+        aria-haspopup="dialog"
+        onClick={() => {
+          const image = thumbnail.current;
+          if (image?.naturalWidth && image.naturalHeight) {
+            setPreview({ src, name, width: image.naturalWidth, height: image.naturalHeight });
+          }
+        }}
+      >
+        <img ref={thumbnail} className={imageClassName} src={src} alt={name} onError={onError} />
+      </button>
+      {preview && <ImagePreview image={preview} onClose={() => setPreview(undefined)} />}
+    </>
+  );
+}
+
+export function AttachmentThumbnail({ attachment, act, imageClassName }: {
+  attachment: Attachment;
+  act: Act;
+  imageClassName?: string;
+}) {
   const [src, setSrc] = useState('');
   useEffect(() => {
-    if (attachment.kind === 'image')
-      void act('attachment.image', attachment.id).then((value) => {
-        if (value) setSrc(value);
-      });
-  }, [attachment.id]);
+    if (attachment.kind !== 'image') return;
+    let cancelled = false;
+    void act('attachment.image', attachment.id).then((value) => {
+      if (!cancelled && value) setSrc(value);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [attachment.id, attachment.kind]);
+  return src ? (
+    <ConversationImage src={src} name={attachment.name} imageClassName={imageClassName} onError={() => setSrc('')} />
+  ) : (
+    <FileGlyph attachment={attachment} />
+  );
+}
+
+export function AttachmentView({ attachment, act }: { attachment: Attachment; act: Act }) {
   return (
     <div className="attachment-view">
-      {src ? (
-        <button className="image-button" onClick={() => void act('attachment.open', attachment.id)}>
-          <img src={src} alt={attachment.name} />
-        </button>
-      ) : (
-        <FileGlyph attachment={attachment} />
-      )}
+      <AttachmentThumbnail attachment={attachment} act={act} />
       <div className="attachment-name">
         <strong>{attachment.name}</strong>
         {attachment.context && (

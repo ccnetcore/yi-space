@@ -1,0 +1,174 @@
+import { launchTestElectron } from './launch-electron';
+import { test, expect } from '@playwright/test';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+test('redesigned settings modal, host profile avatar/name, and grouped connection modes work smoothly', async () => {
+  test.setTimeout(90000);
+  const root = mkdtempSync(join(tmpdir(), 'YiSpace-hosts-ui-'));
+  const env = { ...process.env, YISPACE_DATA_DIR: join(root, 'data') } as Record<string, string>;
+  delete env.ELECTRON_RUN_AS_NODE;
+  const app = await launchTestElectron({ args: [resolve('.')], env });
+
+  try {
+    const page = await app.firstWindow();
+    const consoleErrors: string[] = [];
+    page.on('pageerror', (err) => consoleErrors.push(err.message));
+
+    await app.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows()[0].setBounds({ width: 1120, height: 760 });
+    });
+
+    // Skip onboarding
+    await page.getByRole('button', { name: '使用 API Key 登录', exact: true }).click();
+    await page.getByRole('button', { name: '跳过登录，直接进入' }).click();
+    await expect(page.getByRole('button', { name: '聊天', exact: true })).toBeVisible();
+
+    // Open redesigned settings menu & modal
+    await page.getByRole('button', { name: '设置菜单', exact: true }).click();
+    await expect(page.getByRole('button', { name: '设置', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '关于与更新', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '问题与反馈', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '设置', exact: true }).click();
+
+    const settings = page.getByRole('dialog', { name: '设置', exact: true });
+    await expect(settings).toBeVisible();
+
+    // Verify fixed height across all sidebar tabs
+    const heights: number[] = [];
+    for (const name of ['模型供应商', 'YiSpace 主机', '默认目录', '外观', '数据管理', '日志', '下载与更新', '问题与反馈']) {
+      await settings.locator('aside').getByRole('button', { name, exact: true }).click();
+      const box = (await settings.boundingBox())!;
+      heights.push(Math.round(box.height));
+    }
+    expect(new Set(heights).size).toBe(1);
+
+    // Go to YiSpace 主机 tab
+    await settings.locator('aside').getByRole('button', { name: 'YiSpace 主机', exact: true }).click();
+    await expect(settings.getByText('本机信息')).toBeVisible();
+    await expect(settings.getByText('连接方式')).toBeVisible();
+
+    // Verify 2 grouped rows (2 direct tabs in row 1, 3 service tabs in row 2) with equal widths per row
+    const tabMetrics = await settings.locator('.host-mode-tab').evaluateAll((els) =>
+      els.map((el) => {
+        const rect = el.getBoundingClientRect();
+        return { text: el.textContent?.trim() ?? '', width: Math.round(rect.width), top: Math.round(rect.top) };
+      }),
+    );
+    expect(tabMetrics).toHaveLength(5);
+    expect(new Set(tabMetrics.map((m) => m.top)).size).toBe(2);
+    expect(Math.abs(tabMetrics[0].width - tabMetrics[1].width)).toBeLessThanOrEqual(2);
+    expect(Math.abs(tabMetrics[2].width - tabMetrics[3].width)).toBeLessThanOrEqual(2);
+    expect(Math.abs(tabMetrics[3].width - tabMetrics[4].width)).toBeLessThanOrEqual(2);
+    await expect(settings.getByRole('tab', { name: /连接其他YiSpace主机/ })).toContainText('未连接');
+    await expect(settings.getByRole('tab', { name: /开放当前YiSpace主机/ })).toContainText('未开启');
+    await expect(settings.getByRole('tab', { name: /YiSpace Web/ })).toContainText('未连接');
+
+    // Test all 5 connection modes + animated diagrams
+    const modeExpectations: Array<[string, string, boolean]> = [
+      ['连接其他YiSpace主机', '主动直连其他 YiSpace 主机', true],
+      ['开放当前YiSpace主机', '开放当前主机供其他设备连接', true],
+      ['YiSpace Web', '用浏览器访问这台电脑的 YiSpace', true],
+      ['YiSpace Nat', '双端家用网络 Nat 桥接穿透', false],
+      ['YiSpace Cloud', '直连官方云端托管 YiSpace', false],
+    ];
+    for (const [tabLabel, headline, available] of modeExpectations) {
+      await settings.getByRole('tab', { name: new RegExp(tabLabel) }).click();
+      await expect(settings.getByText(headline)).toBeVisible();
+      await expect(settings.locator('.host-diagram-svg')).toBeVisible();
+      if (!available) {
+        await expect(settings.getByText(`${tabLabel}模式即将开放`)).toBeVisible();
+      }
+    }
+
+    // Verify redesigned YiSpace Web two-group form (default URL, paste link, generated strong password)
+    await settings.getByRole('tab', { name: /YiSpace Web/ }).click();
+    await expect(settings.getByText('服务配置')).toBeVisible();
+    await expect(settings.getByText('登录账号')).toBeVisible();
+    await expect(settings.getByLabel('服务地址')).toHaveValue('https://yispace.chat');
+    const initialPwd = await settings.locator('.host-web-password-input').inputValue();
+    expect(initialPwd.length).toBeGreaterThanOrEqual(12);
+    expect(initialPwd).toMatch(/[A-Z]/);
+    expect(initialPwd).toMatch(/[a-z]/);
+    expect(initialPwd).toMatch(/[^A-Za-z0-9\s]/);
+    await settings.getByRole('button', { name: '重新生成密码' }).click();
+    const regeneratedPwd = await settings.locator('.host-web-password-input').inputValue();
+    expect(regeneratedPwd).not.toBe(initialPwd);
+    expect(regeneratedPwd.length).toBeGreaterThanOrEqual(12);
+    await settings.getByLabel('粘贴授权链接').fill('yispace://web?url=https%3A%2F%2Fyispace.chat&code=TestAuthCode123456');
+    await expect(settings.getByText('已自动识别服务地址与授权码')).toBeVisible();
+    await expect(settings.getByLabel('服务地址')).toHaveValue('https://yispace.chat');
+    await expect(settings.getByLabel('Web 服务授权码')).toHaveValue('TestAuthCode123456');
+
+    // Edit local host name + built-in avatar
+    await settings.getByRole('button', { name: '修改信息' }).click();
+    const profileModal = page.getByRole('dialog', { name: '修改本机信息' });
+    await expect(profileModal).toBeVisible();
+    await profileModal.getByLabel('主机名称').fill('书房主力机');
+    await profileModal.getByRole('button', { name: '选择台式主机头像' }).click();
+    await profileModal.getByRole('button', { name: '保存修改' }).click();
+    await expect(profileModal).toHaveCount(0);
+    await expect(settings.getByText('书房主力机')).toBeVisible();
+
+    // Switch to 开放当前YiSpace主机, toggle ON, verify status badge & hyphenated pairing code
+    await settings.getByRole('tab', { name: /开放当前YiSpace主机/ }).click();
+    const hostSwitch = settings.getByRole('switch', { name: '开放当前 YiSpace 主机' });
+    await expect(hostSwitch).toBeVisible();
+    await expect(hostSwitch).toHaveAttribute('aria-checked', 'false');
+    await hostSwitch.click();
+    await expect(hostSwitch).toHaveAttribute('aria-checked', 'true');
+    await expect(settings.getByRole('tab', { name: /开放当前YiSpace主机/ })).toContainText('已开启');
+    await expect(settings.getByRole('button', { name: '生成配对码' })).toBeVisible();
+    await settings.getByRole('button', { name: '生成配对码' }).click();
+    await expect(settings.locator('.host-pair-code-display')).toBeVisible();
+    await expect(settings.locator('.host-pair-ticket-qr img')).toBeVisible();
+    const pairCodeText = (await settings.locator('.host-pair-code-display').innerText()).trim();
+    expect(pairCodeText).toMatch(/^[A-HJ-NP-Z2-9]{4}(?:-[A-HJ-NP-Z2-9]{4}){4}$/);
+
+    // Copy pair string, switch to 连接其他YiSpace主机 & test Pair Modal auto-parsing
+    await settings.getByRole('button', { name: '一键复制配对口令' }).click();
+    await settings.getByRole('tab', { name: /连接其他YiSpace主机/ }).click();
+    await settings.getByRole('button', { name: '配对其他YiSpace主机' }).first().click();
+    const pairModal = page.getByRole('dialog', { name: '配对其他YiSpace主机' });
+    await expect(pairModal).toBeVisible();
+    await pairModal.getByRole('button', { name: '从剪贴板粘贴' }).click();
+    await expect(pairModal.getByText('已自动识别主机地址与配对码')).toBeVisible();
+    await expect(pairModal.getByLabel('20 位配对码')).toHaveValue(pairCodeText);
+    const plainCode = pairCodeText.replace(/-/g, '');
+    await pairModal.getByPlaceholder('粘贴配对口令', { exact: false }).fill(
+      `yispace://pair?url=${encodeURIComponent('wss://example.org:17788/yispace/ws')}&code=${plainCode}`,
+    );
+    await expect(pairModal.getByLabel('主机地址')).toHaveValue('wss://example.org:17788');
+    await expect(pairModal.getByLabel('20 位配对码')).toHaveValue(pairCodeText);
+    await pairModal.getByRole('button', { name: '取消' }).click();
+
+    // Verify zero horizontal overflow inside settings content
+    const hasHorizontalOverflow = await settings.locator('.settings-content').evaluate((el) => el.scrollWidth > el.clientWidth + 2);
+    expect(hasHorizontalOverflow).toBe(false);
+
+    // Check appearance tab & light theme switch
+    await settings.locator('aside').getByRole('button', { name: '外观', exact: true }).click();
+    await settings.getByLabel('外观', { exact: true }).selectOption('light');
+    await settings.getByRole('button', { name: '应用外观', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+
+    // Close settings modal and inspect Host Switcher popover
+    await settings.getByRole('button', { name: '关闭面板' }).click();
+    await expect(settings).toHaveCount(0);
+
+    await page.getByRole('button', { name: '切换 YiSpace 空间' }).click();
+    const switchMenu = page.locator('.host-switch-menu');
+    await expect(switchMenu).toBeVisible();
+    await expect(switchMenu.getByText('书房主力机')).toBeVisible();
+    await expect(switchMenu.getByRole('menuitem', { name: '配对其他YiSpace主机', exact: true })).toBeVisible();
+    await expect(switchMenu.getByRole('menuitem', { name: '主机与多端设置', exact: true })).toBeVisible();
+    const menuBox = (await switchMenu.boundingBox())!;
+    expect(menuBox.width).toBeGreaterThanOrEqual(220);
+    expect(menuBox.width).toBeLessThanOrEqual(340);
+
+    expect(consoleErrors).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});

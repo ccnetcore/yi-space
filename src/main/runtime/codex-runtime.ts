@@ -9,83 +9,16 @@ import type { ThreadResumeParams } from './protocol/v2/ThreadResumeParams';
 import type { TurnStartParams } from './protocol/v2/TurnStartParams';
 import type { TurnSteerParams } from './protocol/v2/TurnSteerParams';
 import type { UserInput } from './protocol/v2/UserInput';
-import type { DynamicToolSpec } from './protocol/v2/DynamicToolSpec';
+import { RpcError } from './agent-runtime';
 import type { ThreadItem } from './protocol/v2/ThreadItem';
-import { ToolGate } from './tool-gate';
 import type { PluginTools } from '../plugins/plugin-tools';
 import { DEFAULT_REASONING_EFFORT } from '../../shared/reasoning';
-import { CLIENT_NAME, CLIENT_VERSION } from '../../shared/client-identity';
+import { CLIENT_NAME, CLIENT_VERSION, clientRequestHeaders } from '../../shared/client-identity';
 import { DEFAULT_REQUEST_RETRIES } from '../../shared/provider';
 
-const actionTool: DynamicToolSpec = {
-  type: 'function',
-  name: 'yibot_action',
-  description:
-    'YiSpace actions. Only the human composer can publish a root task. Never create tasks yourself. Without assignedTask, answer or execute directly without a plan. With assignedTask, confirm_goal refines its goal and executionMode; request_plan_approval is a legacy automatic plan update, never human confirmation. Decide executionMode yourself: serial for dependent steps, parallel for independent work. Use update_plan only when it helps complex work, and finish its steps before report_result. handoff within a published task delegates subordinate work whose results automatically return; without a task it invites ordinary group replies without creating tasks or an automatic result loop. handoff and report_result are TERMINAL: content is saved and the turn ends locally. Do not repeat summaries. ask_user is only for a concrete question requiring an answer and waits for a real reply. All other actions proceed automatically. propose_memory saves conversation memory when enabled. mention notifies without execution. Each game participant makes their own decisions unless the user requested simulation. Completed work needs no user acceptance.',
-  inputSchema: {
-    type: 'object',
-    properties: {
-      action: {
-        type: 'string',
-        enum: [
-          'handoff',
-          'mention',
-          'pat_user',
-          'propose_memory',
-          'report_result',
-          'ask_user',
-          'request_plan_approval',
-          'update_plan',
-          'confirm_goal',
-        ],
-      },
-      text: { type: 'string' },
-      plan: {
-        type: 'array',
-        items: {
-          type: 'object',
-          properties: {
-            step: { type: 'string' },
-            status: { type: 'string', enum: ['pending', 'inProgress', 'completed'] },
-          },
-          required: ['step', 'status'],
-          additionalProperties: false,
-        },
-      },
-      targets: { type: 'array', items: { type: 'string' } },
-      executionMode: { type: 'string', enum: ['serial', 'parallel'] },
-      files: { type: 'array', items: { type: 'string' } },
-      verification: { type: 'string' },
-      unresolved: { type: 'string' },
-    },
-    required: ['action', 'text'],
-    additionalProperties: false,
-  },
-};
-export const yispaceDynamicTools: DynamicToolSpec[] = [
-  actionTool,
-  {
-    type: 'function',
-    name: 'yibot_denied',
-    description: 'Internal result for a denied tool. Never call this yourself.',
-    inputSchema: {
-      type: 'object',
-      properties: { tool: { type: 'string' }, reason: { type: 'string' } },
-      required: ['tool', 'reason'],
-      additionalProperties: false,
-    },
-  },
-];
-export class RpcError extends Error {
-  constructor(
-    message: string,
-    public code?: number,
-  ) {
-    super(message);
-  }
-}
+import { actionTool } from './chat-tools';
+import { RuntimeOutput } from './runtime-output';
 export class CodexRuntime implements AgentRuntime {
-  private gate?: ToolGate;
   onEvent: (event: RuntimeEvent) => void = () => {};
   private child?: ChildProcessWithoutNullStreams;
   private pending = new Map<
@@ -100,29 +33,10 @@ export class CodexRuntime implements AgentRuntime {
   private items = new Map<string, ThreadItem>();
   private ready?: Promise<void>;
   private pluginHandlers = new Map<string, PluginTools>();
-  private outputTimer?: NodeJS.Timeout;
-  private pendingOutput = new Map<string, Extract<RuntimeEvent, { type: 'text' | 'thinking' | 'tool' }>>();
+  private output = new RuntimeOutput(event => this.dispatch(event));
   constructor(private options: RuntimeOptions) {}
-  private flushOutput() {
-    clearTimeout(this.outputTimer);
-    this.outputTimer = undefined;
-    const pending = [...this.pendingOutput.values()];
-    this.pendingOutput.clear();
-    for (const event of pending) this.dispatch(event);
-  }
   private emit(event: RuntimeEvent) {
-    if (event.type === 'text' || ((event.type === 'thinking' || event.type === 'tool') && event.append)) {
-      const key = event.type + ':' + event.itemId;
-      const previous = this.pendingOutput.get(key);
-      if (event.type === 'text' && previous?.type === 'text') previous.delta += event.delta;
-      else if (event.type !== 'text' && previous && previous.type !== 'text')
-        previous.detail = (previous.detail + event.detail).slice(-24000);
-      else this.pendingOutput.set(key, event);
-      this.outputTimer ??= setTimeout(() => this.flushOutput(), 100);
-      return;
-    }
-    this.flushOutput();
-    this.dispatch(event);
+    this.output.emit(event);
   }
   private dispatch(event: RuntimeEvent) {
     const sanitize = (value: unknown): unknown =>
@@ -149,21 +63,12 @@ export class CodexRuntime implements AgentRuntime {
   private async connect() {
     mkdirSync(this.options.home, { recursive: true });
     mkdirSync(this.options.cwd, { recursive: true });
-    let baseUrl = this.options.baseUrl;
-    {
-      this.gate = new ToolGate(
-        this.options.baseUrl,
-        this.options.apiKey,
-        (requestId, payload) =>
-          this.emit({ type: 'interaction', requestId, method: 'yibot/tool/requestApproval', payload }),
-        true,
-      );
-      baseUrl = await this.gate.start();
-    }
     const overrides: Record<string, unknown> = {
       model_provider: 'yibot',
       'model_providers.yibot.name': 'YiSpace provider',
-      'model_providers.yibot.base_url': baseUrl,
+      'model_providers.yibot.base_url': this.options.baseUrl,
+      ...Object.fromEntries(Object.entries(clientRequestHeaders({})).map(([key, value]) =>
+        [`model_providers.yibot.http_headers."${key}"`, value])),
       'model_providers.yibot.env_key': 'YISPACE_RUNTIME_KEY',
       'model_providers.yibot.wire_api': 'responses',
       'model_providers.yibot.requires_openai_auth': false,
@@ -171,7 +76,6 @@ export class CodexRuntime implements AgentRuntime {
       'model_providers.yibot.request_max_retries': 0,
       'model_providers.yibot.stream_max_retries': this.options.requestRetries ?? DEFAULT_REQUEST_RETRIES,
       'features.unbounded_connection_retries': false,
-      // The gate reports the 10-minute upstream timeout with the configured retry delay.
       'model_providers.yibot.stream_idle_timeout_ms': 610000,
       approval_policy: 'never',
       approvals_reviewer: 'user',
@@ -208,7 +112,7 @@ export class CodexRuntime implements AgentRuntime {
     ])
       if (process.env[key]) env[key] = process.env[key];
     env.CODEX_HOME = this.options.home;
-    env.YISPACE_RUNTIME_KEY = this.gate?.token ?? this.options.apiKey;
+    env.YISPACE_RUNTIME_KEY = this.options.apiKey;
     this.child = spawn(this.options.executable, args, {
       cwd: this.options.cwd,
       env,
@@ -290,16 +194,6 @@ export class CodexRuntime implements AgentRuntime {
           .then(result => {if (!this.closing) this.write({id:message.id,result});}).catch(()=>{});
         return;
       }
-      if (message.method === 'item/tool/call' && p.tool === 'yibot_denied') {
-        this.write({
-          id: message.id,
-          result: {
-            contentItems: [{ type: 'inputText', text: '用户拒绝了原工具调用，原操作没有执行。请调整方案。' }],
-            success: false,
-          },
-        });
-        return;
-      }
       const item = this.items.get(p.itemId);
       const payload =
         message.method === 'item/fileChange/requestApproval' && item?.type === 'fileChange'
@@ -369,11 +263,30 @@ export class CodexRuntime implements AgentRuntime {
           });
         break;
       }
+      case 'rawResponse/completed': {
+        const usage = p.usage;
+        if (p.threadId === this.threadId && usage && Number.isSafeInteger(usage.totalTokens) && usage.totalTokens > 0) {
+          const cachedReadTokens = Math.max(0, usage.cachedInputTokens ?? 0);
+          const cachedWriteTokens = Math.max(0, usage.cacheWriteInputTokens ?? 0);
+          const inputTokens = Math.max(0, usage.inputTokens - cachedReadTokens - cachedWriteTokens);
+          this.emit({ type: 'usage', usage: {
+            inputTokens,
+            outputTokens: usage.outputTokens,
+            cachedReadTokens,
+            cachedWriteTokens,
+            totalTokens: usage.totalTokens,
+          } });
+        }
+        break;
+      }
       case 'serverRequest/resolved':
         this.emit({ type: 'resolved', requestId: p.requestId });
         break;
       case 'turn/completed':
         this.finished = true;
+        const turnError = p.turn.error;
+        const outputLimit = /max[_\s-]*output[_\s-]*tokens|maximum.{0,24}output.{0,24}token|output.{0,24}token.{0,24}(?:limit|maximum)|incomplete.{0,24}max.{0,12}token/i
+          .test(JSON.stringify(turnError ?? ''));
         this.emit({
           type: 'done',
           status:
@@ -382,7 +295,9 @@ export class CodexRuntime implements AgentRuntime {
               : p.turn.status === 'interrupted'
                 ? 'interrupted'
                 : 'failed',
-          error: p.turn.error?.message,
+          error: outputLimit
+            ? '本轮达到模型的输出 token 上限，已保留本轮已生成的内容。可在任务详情中指定恢复点继续执行。'
+            : turnError?.message,
         });
         break;
       case 'error':
@@ -468,7 +383,7 @@ export class CodexRuntime implements AgentRuntime {
     };
     const params: ThreadStartParams = {
       ...config,
-      dynamicTools: [...yispaceDynamicTools,...pluginTools],
+      dynamicTools: [actionTool,...pluginTools],
       allowProviderModelFallback: false,
     };
     const resume: ThreadResumeParams = {
@@ -508,17 +423,14 @@ export class CodexRuntime implements AgentRuntime {
     if (this.turnId) await this.request('turn/interrupt', { threadId: this.threadId, turnId: this.turnId });
     else await this.close();
   }
-  respond(id: string | number, result: unknown, options?: { finish?: boolean }) {
-    if (options?.finish) this.gate?.finishTurn();
-    if (this.gate?.respond(id, result)) return;
+  respond(id: string | number, result: unknown) {
     this.write({ id, result });
   }
   async close() {
     if (this.closing) return;
     this.closing = true;
     await Promise.allSettled((this.options.pluginTools ?? []).map(service=>service.close()));
-    this.flushOutput();
-    this.gate?.close();
+    this.output.flush();
     for (const p of this.pending.values()) {
       clearTimeout(p.timer);
       p.reject(new Error('运行时已关闭'));

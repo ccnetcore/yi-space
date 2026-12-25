@@ -53,9 +53,9 @@ it('gates builtins on verified configuration, isolates conversation selections a
       await ps.call('plugin.check', { id });
       await ps.call('plugin.configure', { id, token: 'fixture', account: {} });
       await ps.call('plugin.toggle', { id, enabled: true });
-      await ps.call('plugin.select', { conversationId: 'a', id, selected: true });
     }
-    const runtime = ps.runtime('a', 'agent', 'model');
+    const runtime = ps.runtime('a', 'agent', 'model', ['qq-mail', 'tmeet', 'tencent-docs']);
+    expect(ps.runtime('a', 'agent', 'model').pluginTools).toHaveLength(0);
     expect(runtime.instructions).toContain('IMAP');
     expect(runtime.pluginTools).toHaveLength(2);
     expect(runtime.meetingConfig).toBe('test-config');
@@ -67,27 +67,28 @@ it('gates builtins on verified configuration, isolates conversation selections a
     await ps.call('plugin.toggle', { id: 'tencent-docs', enabled: false });
     await ps.call('plugin.toggle', { id: 'qq-mail', enabled: false });
     await expect(runtime.pluginTools[0].call('qq_mail_ListFolders', {})).rejects.toThrow('已更改');
-    expect(store.state.conversations[0].pluginIds).toEqual(['tmeet']);
+    expect(ps.runtime('a', 'agent', 'model', ['tmeet']).meetingConfig).toBe('test-config');
     meet.install.mockRejectedValueOnce(new Error('npm failed'));
     await expect(ps.call('plugin.install', { id: 'tmeet' })).rejects.toThrow('npm failed');
-    expect(store.state.conversations[0].pluginIds).toEqual(['tmeet']);
+    expect(ps.runtime('a', 'agent', 'model', ['tmeet']).meetingConfig).toBe('test-config');
     expect(store.state.plugins.find(p => p.id === 'tmeet')).toMatchObject({ enabled: true, connected: true, installed: true });
     await ps.call('plugin.install', { id: 'tmeet' });
     expect(meet.install).toHaveBeenCalledTimes(2);
-    expect(store.state.conversations[0].pluginIds).toEqual(['tmeet']);
+    expect(ps.runtime('a', 'agent', 'model', ['tmeet']).meetingConfig).toBe('test-config');
     const source = join(root, 'example');
     mkdirSync(source);
     writeFileSync(join(source, 'SKILL.md'), '---\nname: example\n---\nUse reference.txt');
     writeFileSync(join(source, 'reference.txt'), 'sample');
     const id = ps.importFolder(source);
     await ps.call('plugin.toggle', { id, enabled: true });
-    await ps.call('plugin.select', { id, conversationId: 'b', selected: true });
-    expect(ps.runtime('b', 'agent', 'model').instructions).toContain('example');
+    expect(ps.runtime('b', 'agent', 'model', [id]).instructions).toContain('example');
     await ps.call('plugin.configure', { id: 'tmeet' });
-    await ps.call('plugin.select', { conversationId: 'a', id: 'tmeet', selected: true });
+    store.mutate(state => { state.conversations[0].pluginIds = ['tmeet']; });
     await ps.call('plugin.autoStart', true);
     await ps.startup();
-    expect(ps.runtime('a', 'agent', 'model').meetingConfig).toBe('test-config');
+    expect(store.state.conversations[0].pluginIds).toBeUndefined();
+    expect(ps.runtime('a', 'agent', 'model').meetingConfig).toBeUndefined();
+    expect(ps.runtime('a', 'agent', 'model', ['tmeet']).meetingConfig).toBe('test-config');
     await ps.call('plugin.autoStart', false);
     await ps.startup();
     expect(store.state.plugins.find((p) => p.id === 'tmeet')).toMatchObject({
@@ -95,14 +96,20 @@ it('gates builtins on verified configuration, isolates conversation selections a
       connected: false,
       configured: true,
     });
-    expect(store.state.conversations[0].pluginIds).toEqual([]);
-    expect(ps.runtime('b', 'agent', 'model').instructions).toContain('example');
+    expect(ps.runtime('a', 'agent', 'model', ['tmeet']).meetingConfig).toBeUndefined();
+    expect(ps.runtime('b', 'agent', 'model', [id]).instructions).toContain('example');
     await ps.call('plugin.save', { id, name: 'renamed', body: 'Edited' });
     expect(await ps.call('plugin.read', { id })).toBe('Edited');
     expect(readFileSync(join(root, 'plugins', 'custom', id, 'reference.txt'), 'utf8')).toBe('sample');
     await ps.call('plugin.delete', { id });
-    expect(store.state.conversations[1].pluginIds).toEqual([]);
+    expect(ps.runtime('b', 'agent', 'model', [id]).instructions).toBe('');
     await expect(ps.call('plugin.read', { id: 'qq-mail' })).rejects.toThrow();
+    const mailDetail = (await ps.call('plugin.detail', { id: 'qq-mail' })) as { builtin: boolean; instructions: string };
+    expect(mailDetail.builtin).toBe(true);
+    expect(mailDetail.instructions).toContain('IMAP');
+    const ghDetail = (await ps.call('plugin.detail', { id: 'github-mcp' })) as { builtin: boolean; endpoint: string };
+    expect(ghDetail.builtin).toBe(true);
+    expect(ghDetail.endpoint).toBe('https://api.githubcopilot.com/mcp/');
   } finally {
     store.close();
   }

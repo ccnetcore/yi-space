@@ -1,37 +1,37 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { Conversation, PanelWidthKey, Settings } from '../shared/types';
 import { limitName, userName } from '../shared/conversation';
 import type { Act } from './ui';
 
-type PanelLimits = { min?: number; max?: number; fraction?: number };
-function panelBounds(axis: 'width' | 'height', limits: PanelLimits) {
-  const min = limits.min ?? (axis === 'width' ? 220 : 170);
-  const max = Math.max(
-    min,
-    Math.min(
-      limits.max ?? (axis === 'width' ? 480 : 520),
-      (axis === 'width' ? window.innerWidth : window.innerHeight) *
-        (limits.fraction ?? (axis === 'width' ? 0.36 : 0.52)),
-    ),
-  );
+type PanelLimits = { min: number; max: number; fraction?: number };
+const defaultLimits: Record<'width' | 'height', PanelLimits> = {
+  width: { min: 220, max: 480, fraction: 0.36 },
+  height: { min: 170, max: 520, fraction: 0.52 },
+};
+function panelBounds(axis: 'width' | 'height', { min, max: limit, fraction }: PanelLimits) {
+  const viewport = axis === 'width' ? window.innerWidth : window.innerHeight;
+  const max = Math.max(min, fraction ? Math.min(limit, viewport * fraction) : limit);
   return { min, max, bound: (n: number) => Math.round(Math.max(min, Math.min(n, max))) };
 }
 export function usePanelSize(
   saved: number | undefined,
   fallback: number,
   axis: 'width' | 'height',
-  limits: PanelLimits = {},
+  limits = defaultLimits[axis],
 ) {
   const bound = (n: number) => panelBounds(axis, limits).bound(n);
-  const [size, setSize] = useState(() => bound(saved ?? fallback));
-  useEffect(() => setSize(bound(saved ?? fallback)), [saved]);
+  const preferred = saved ?? fallback;
+  const [size, setSize] = useState(preferred);
+  useEffect(() => setSize(preferred), [preferred]);
   useEffect(() => {
+    if (!limits.fraction) return;
     const resize = () => setSize((n) => bound(n));
+    resize();
     window.addEventListener('resize', resize);
     return () => window.removeEventListener('resize', resize);
-  }, [axis, limits.min, limits.max, limits.fraction]);
-  return [size, (n: number) => setSize(bound(n))] as const;
+  }, [axis, limits.min, limits.max, limits.fraction, preferred]);
+  return [bound(size), (n: number) => setSize(bound(n))] as const;
 }
 
 export function useSavedPanelWidth(
@@ -56,6 +56,35 @@ export function useSavedPanelWidth(
   };
 }
 
+export function useWorkbenchPanels(settings: Settings, act: Act, page: 'terminal' | 'git', showFiles: boolean) {
+  const workbench = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(window.innerWidth);
+  useLayoutEffect(() => {
+    const container = workbench.current!;
+    const measure = () => {
+      if (container.clientWidth) setWidth(container.clientWidth);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, []);
+
+  const terminal = page === 'terminal';
+  const fileMinimum = terminal ? 160 : 180;
+  const contentMinimum = 200;
+  const available = width - contentMinimum;
+  const list = useSavedPanelWidth(settings, act, terminal ? 'terminalList' : 'gitList', 230, {
+    min: 180,
+    max: available - (showFiles ? fileMinimum : 0),
+  });
+  const files = useSavedPanelWidth(settings, act, terminal ? 'terminalTree' : 'gitChanges', terminal ? 230 : 340, {
+    min: fileMinimum,
+    max: available - list.width,
+  });
+  return { workbench, list, files };
+}
+
 export function Splitter({
   axis,
   size,
@@ -63,7 +92,7 @@ export function Splitter({
   onSave,
   reverse = false,
   label,
-  limits = {},
+  limits = defaultLimits[axis],
 }: {
   axis: 'width' | 'height';
   size: number;
@@ -288,6 +317,9 @@ export function GroupProfile({
   act: Act;
   profile?: import('../shared/types').UserProfile;
 }) {
+  const limit = conversation.autoRelayLimit;
+  const saveLimit = (value: number | null | 'default') =>
+    act('conversation.updateGroup', { id: conversation.id, autoRelayLimit: value });
   return (
     <section className="group-profile">
       <h3>群管理</h3>
@@ -298,6 +330,29 @@ export function GroupProfile({
           <option value="leader">负责人回复</option><option value="mentions">仅点名时回复</option><option value="all">全员回复</option>
         </select>
       </label>
+      <label>自动接力上限
+        <select aria-label="自动接力上限" value={limit === undefined ? 'default' : limit === null ? 'unlimited' : 'custom'}
+          onChange={event => void saveLimit(event.target.value === 'default' ? 'default' :
+            event.target.value === 'unlimited' ? null : 50)}>
+          <option value="default">默认</option>
+          <option value="custom">自定义次数</option>
+          <option value="unlimited">不限次数</option>
+        </select>
+      </label>
+      {typeof limit === 'number' && <label>每条用户消息的接力次数
+        <input aria-label="每条用户消息的接力次数" key={conversation.id + ':' + limit}
+          type="number" min={0} step={1} required defaultValue={limit}
+          onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }}
+          onBlur={async event => {
+            const input = event.currentTarget;
+            if (!input.reportValidity() || !Number.isSafeInteger(input.valueAsNumber)) {
+              input.value = String(limit);
+            } else if (input.valueAsNumber !== limit && !await saveLimit(input.valueAsNumber)) {
+              input.value = String(limit);
+            }
+          }} />
+        <small>每转给一位成员计 1 次，填 0 关闭自动接力。</small>
+      </label>}
       {(
         [
           ['name', '群聊名称'],

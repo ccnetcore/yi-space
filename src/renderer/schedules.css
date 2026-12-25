@@ -21,6 +21,24 @@
   grid-template-columns: 1fr 1fr;
   gap: 14px;
 }
+.schedule-directory {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+.schedule-directory input {
+  flex: 1;
+  min-width: 0;
+}
+.schedule-unlimited label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.schedule-unlimited input,
+.schedule-fields > label > input[type='checkbox'] {
+  width: auto;
+}
 .schedule-form footer,
 .schedule-history {
   display: flex;

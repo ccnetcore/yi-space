@@ -4,7 +4,11 @@ import { version } from '../package.json';
 import { clientRequestHeaders, configureClientUserAgent } from '../src/shared/client-identity';
 import { discoverModels, testProvider } from '../src/main/provider';
 import { usesYxCatalog } from '../src/shared/model-catalog';
-import { ToolGate } from '../src/main/runtime/tool-gate';
+import { mkdtempSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { codexExecutable, waitUntil } from './fixtures/codex-session';
+import { ChatAcpRuntime } from '../src/main/runtime/chat-acp-runtime';
 import { WEIXIN_BASE_URL, weixinRequest } from '../src/main/connections/weixin-api';
 
 const cleanups: (() => void)[] = [];
@@ -97,23 +101,28 @@ it('identifies model discovery and provider checks on the wire', async () => {
   }
 });
 
-it.each([false, true])('identifies real upstream chat requests (stream=%s)', async (stream) => {
+it('identifies and authenticates direct ACP chat requests at the configured provider', async () => {
   const f = await fixture();
-  const gate = new ToolGate(f.url, 'supplier-key', () => {}, true);
-  cleanups.push(() => gate.close());
-  const url = await gate.start();
-  const response = await fetch(`${url}/responses`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${gate.token}`, 'User-Agent': 'Codex-fixture' },
-    body: JSON.stringify({ model: 'fixture-model', stream }),
+  const root = mkdtempSync(join(tmpdir(), 'yispace-provider-'));
+  const runtime = new ChatAcpRuntime({
+    executable: codexExecutable, cwd: root, home: join(root, 'home'), baseUrl: f.url,
+    apiKey: 'supplier-key', model: 'fixture-model', instructions: 'Local fixture.',
   });
-  expect(response.ok).toBe(true);
-  expect(await response.text()).toContain('"text":"OK"');
-  expect(f.requests).toHaveLength(1);
-  expectIdentity(f.requests[0].headers as Record<string, string>);
-  expect(f.requests[0].headers.authorization).toBe('Bearer supplier-key');
-  expect(f.requests[0].body.stream).toBe(stream);
-});
+  let status: string | undefined;
+  runtime.onEvent = event => { if (event.type === 'done') status = event.status; };
+  try {
+    await runtime.start({ text: 'ping', images: [], clientId: 'ping' });
+    await waitUntil(() => !!status);
+    expect(status).toBe('completed');
+    const responses = f.requests.filter(r => r.path === '/v1/responses');
+    expect(responses).toHaveLength(1);
+    expectIdentity(responses[0].headers as Record<string, string>);
+    expect(responses[0].headers.authorization).toBe('Bearer supplier-key');
+    expect(responses[0].body.stream).toBe(true);
+  } finally {
+    await runtime.close();
+  }
+}, 45000);
 
 it.each([false, true])(
   'identifies WeChat login and authenticated polling (authenticated=%s)',

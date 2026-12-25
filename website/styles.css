@@ -317,6 +317,16 @@ svg.icon {
   color: var(--text);
   font-size: 14px;
 }
+.hero-description code,
+.benefit-card h3 code {
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 0.92em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+}
 .mobile-break {
   display: none;
 }
@@ -327,6 +337,10 @@ svg.icon {
   margin: 27px 0 16px;
 }
 .hero-platform {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  row-gap: 4px;
   color: var(--dim);
   font-size: 11px;
 }
@@ -390,7 +404,7 @@ svg.icon {
 }
 .feature-tabs {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   padding: 9px;
   gap: 4px;
   border-bottom: 1px solid var(--border);
@@ -401,13 +415,25 @@ svg.icon {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 12px 10px;
+  gap: 7px;
+  padding: 11px 10px;
   border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
   color: var(--dim);
   font-size: 12px;
+}
+.tab-pill {
+  font-style: normal;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.6px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
 }
 .feature-tabs button:hover {
   background: var(--hover);
@@ -490,10 +516,18 @@ svg.icon {
   gap: 16px;
 }
 .benefit-card {
+  display: flex;
+  flex-direction: column;
   border: 1px solid var(--border);
   background: var(--secondary);
   border-radius: 10px;
   padding: 27px;
+}
+.benefit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 24px;
 }
 .feature-icon {
   display: grid;
@@ -502,8 +536,17 @@ svg.icon {
   height: 38px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  margin-bottom: 31px;
   background: var(--bg);
+}
+.card-badge {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.9px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
 }
 .benefit-card h3 {
   font-size: 16px;
@@ -514,7 +557,7 @@ svg.icon {
   font-size: 12px;
   color: var(--muted);
   line-height: 1.9;
-  max-width: 290px;
+  flex: 1;
 }
 .card-tags {
   display: flex;
@@ -698,78 +741,142 @@ svg.icon {
   font-size: 12px;
   color: var(--dim);
 }
+.workflow-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+}
+.workflow-grid img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 8 / 5;
+  object-fit: cover;
+  object-position: top;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  cursor: zoom-in;
+  transition: transform 0.2s, border-color 0.2s;
+}
+.workflow-grid a:hover img {
+  border-color: var(--dim);
+  transform: translateY(-2px);
+}
+.workflow-grid h3 {
+  margin: 18px 0 8px;
+  font-size: 16px;
+  font-weight: 550;
+}
+.workflow-grid p {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.9;
+}
+.mobile-showcase {
+  margin-top: 32px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--secondary);
+  padding: clamp(20px, 2.8vw, 34px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+  gap: clamp(20px, 3vw, 40px);
+  align-items: center;
+}
+.mobile-showcase-copy .eyebrow {
+  margin-bottom: 10px;
+}
+.mobile-showcase-copy h3 {
+  font-size: clamp(20px, 2.3vw, 28px);
+  font-weight: 550;
+  letter-spacing: -0.6px;
+  line-height: 1.25;
+  margin-bottom: 14px;
+}
+.mobile-showcase-copy p {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.85;
+}
+.mobile-showcase-copy .card-tags {
+  margin-top: 18px;
+}
+.mobile-showcase-copy .text-link {
+  display: inline-flex;
+  margin-top: 20px;
+}
+.mobile-showcase-media {
+  display: block;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  transition: transform 0.2s, border-color 0.2s;
+}
+.mobile-showcase-media:hover {
+  border-color: var(--dim);
+  transform: translateY(-2px);
+}
+.mobile-showcase-media img {
+  display: block;
+  width: 100%;
+  height: auto;
+  cursor: zoom-in;
+}
 .contact-section {
   display: grid;
-  grid-template-columns: 1.2fr 1fr;
-  align-items: center;
-  gap: 70px;
-  padding-top: 35px;
-  padding-bottom: 30px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  padding-block: 40px 30px;
+}
+.contact-heading {
+  grid-column: 1 / -1;
+  margin-bottom: 8px;
 }
 .contact-section h2 {
   font-size: clamp(22px, 2.5vw, 30px);
   font-weight: 550;
   letter-spacing: -0.7px;
 }
-.contact-description {
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.9;
-  margin: 18px 0 26px;
-}
-.contact-address {
-  display: block;
-  width: fit-content;
-  max-width: 100%;
-  margin-top: 12px;
-  color: var(--muted);
-  font-size: 11px;
-  overflow-wrap: anywhere;
-}
-.contact-address:hover {
-  color: var(--text);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-.contact-team {
+.contact-card {
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 14px;
+  padding: clamp(20px, 2.6vw, 32px);
   background: var(--secondary);
-  padding: 30px;
 }
-.team-label {
-  color: var(--dim);
-  font-size: 11px;
+.contact-icon {
+  color: var(--muted);
 }
-.contact-team h3 {
+.contact-card h3 {
+  margin: 12px 0 6px;
+  font-size: 20px;
   font-weight: 550;
-  font-size: 17px;
-  margin: 14px 0 10px;
 }
-.contact-team > p {
+.contact-card p {
   color: var(--muted);
-  font-size: 12px;
-  line-height: 1.9;
+  font-size: 13px;
+  line-height: 1.8;
+  max-width: 36ch;
 }
-.contact-team ol {
-  list-style: none;
-  display: flex;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding: 0;
-  margin-top: 24px;
-  counter-reset: steps;
+.contact-card .text-link {
+  display: inline-flex;
+  margin-top: 18px;
 }
-.contact-team li {
-  font-size: 10px;
-  color: var(--muted);
-  counter-increment: steps;
+.contact-group {
+  display: grid;
+  grid-template-columns: 1fr clamp(120px, 12vw, 152px);
+  gap: 20px;
+  align-items: center;
 }
-.contact-team li::before {
-  content: '0' counter(steps);
-  margin-right: 6px;
-  color: var(--dim);
-  font-size: 9px;
+.contact-qr {
+  display: block;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: white;
+}
+.contact-qr img {
+  width: 100%;
+  height: auto;
+  display: block;
 }
 .download-checks {
   display: flex;
@@ -888,6 +995,15 @@ svg.icon {
   .brand-cn {
     display: none;
   }
+  .benefit-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .workflow-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .mobile-showcase {
+    grid-template-columns: 1fr;
+  }
   .benefit-card {
     padding: 23px;
   }
@@ -913,11 +1029,12 @@ svg.icon {
 @media (max-width: 720px) {
   .contact-section {
     grid-template-columns: 1fr;
-    gap: 28px;
-    padding-top: 10px;
+    gap: 12px;
+    padding-top: 20px;
   }
-  .contact-team {
-    padding: 24px;
+  .contact-group {
+    grid-template-columns: 1fr 124px;
+    gap: 14px;
   }
   .history-heading {
     gap: 12px;
@@ -1039,9 +1156,13 @@ svg.icon {
     font-size: 10px;
   }
   .feature-tabs {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     padding: 6px;
     gap: 3px;
+  }
+  .workflow-grid {
+    grid-template-columns: 1fr;
+    gap: 24px;
   }
   .feature-tabs button {
     flex-direction: column;
@@ -1049,6 +1170,9 @@ svg.icon {
     padding: 9px 2px;
     font-size: 10px;
     white-space: nowrap;
+  }
+  .feature-tabs .tab-pill {
+    display: none;
   }
   .feature-tabs .tab-wide {
     display: none;
@@ -1091,8 +1215,8 @@ svg.icon {
   .benefit-card {
     padding: 24px;
   }
-  .feature-icon {
-    margin-bottom: 20px;
+  .benefit-head {
+    margin-bottom: 18px;
   }
   .benefit-card h3 {
     font-size: 16px;

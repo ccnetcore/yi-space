@@ -7,11 +7,14 @@ export interface ModelOption {
   provider?: string;
   logo?: string;
   multiplier?: number;
+  alsoListedIn?: string[];
 }
 
 export interface YxCatalog {
   models: ModelOption[];
   messagesModels?: ModelOption[];
+  generateContentModels?: ModelOption[];
+  antigravityAcpModels?: ModelOption[];
   unsupported: string[];
 }
 
@@ -46,11 +49,61 @@ export function modelChoices(provider: Provider, extra: string[] = []): ModelOpt
   return [...choices.values()];
 }
 
-export function modelChoiceGroups(provider: Provider, extra: string[] = [], protocol: 'Responses' | 'Messages' = 'Responses') {
-  if (protocol === 'Messages') {
-    const models = provider.yxCatalog?.messagesModels ?? [];
-    return models.length ? [{ label: '意心Ai模型库', models }] : [];
-  }
+export function savedCustomModelIds(provider: Provider) {
+  if (provider.customModels) return provider.customModels;
+  const official = usesYxCatalog(provider.baseUrl);
+  const catalogIds = new Set(official ? provider.yxCatalog?.models.map(item => item.id) : []);
+  return provider.models.filter(id => (!official || id !== BUILTIN_DEFAULT_MODEL) && !catalogIds.has(id));
+}
+
+interface ModelGroup {
+  label: string;
+  models: ModelOption[];
+}
+
+export type AcpModelProtocol = 'Responses' | 'Messages' | 'native' | 'AntigravityAcp';
+
+export function acpModelChoiceGroups(
+  provider: Provider,
+  protocol: AcpModelProtocol,
+  reported: { value: string; name: string }[],
+): ModelGroup[] {
+  const catalog = provider.yxCatalog;
+  const reportedIds = new Set(reported.map(choice => choice.value));
+  const asModels = (ids: string[]) => ids.map(id => ({ id, name: id }));
+  const official = usesYxCatalog(provider.baseUrl);
+  const discovered = protocol === 'Responses' && !official;
+  const custom = savedCustomModelIds(provider);
+  const customIds = new Set(custom);
+  const providerIds = [...new Set([...provider.models, provider.defaultModel])].filter(id => id && !customIds.has(id));
+  const curated = protocol === 'Responses'
+    ? official ? catalog?.models ?? asModels([BUILTIN_DEFAULT_MODEL]) : asModels(providerIds)
+    : protocol === 'Messages' ? catalog?.messagesModels ?? []
+    : protocol === 'AntigravityAcp' ? catalog?.antigravityAcpModels ?? []
+    : catalog?.generateContentModels?.filter(item => reportedIds.has(item.id)) ?? [];
+  const groups = [
+    { label: discovered ? '供应商模型' : '意心Ai模型库', models: curated },
+    { label: '自定义模型库', models: asModels(custom) },
+    { label: '本地工具模型库', models: protocol === 'AntigravityAcp' ? [] : reported.map(({ value, name }) => ({ id: value, name })) },
+  ];
+  const seen = new Map<string, { model: ModelOption; label: string }>();
+  return groups.map(({ label, models }) => ({
+    label,
+    models: models.flatMap(item => {
+      const earlier = seen.get(item.id);
+      if (earlier) {
+        if (earlier.label !== label && !earlier.model.alsoListedIn?.includes(label))
+          (earlier.model.alsoListedIn ??= []).push(label);
+        return [];
+      }
+      const model = { ...item };
+      seen.set(item.id, { model, label });
+      return [model];
+    }),
+  })).filter(group => group.models.length);
+}
+
+export function modelChoiceGroups(provider: Provider, extra: string[] = []): ModelGroup[] {
   const official = usesYxCatalog(provider.baseUrl);
   const catalog = official ? provider.yxCatalog : undefined;
   const custom = new Set(provider.customModels ?? []);

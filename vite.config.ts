@@ -7,6 +7,7 @@ export default defineConfig({
   build: {
     outDir: '../../dist/renderer',
     emptyOutDir: true,
+    assetsInlineLimit: (file) => (/KaTeX_[\w-]+\.(?:woff2?|ttf)$/.test(file) ? false : undefined),
     rollupOptions: {
       output: { manualChunks: (id) => (id.includes('/@xterm/') ? 'terminal-vendor' : undefined) },
     },

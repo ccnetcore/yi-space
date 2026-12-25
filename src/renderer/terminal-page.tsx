@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -9,6 +9,7 @@ import {
   ChevronRight,
   ChevronDown,
   Files,
+  FilePlus2,
   GitBranch,
   History,
   Settings2,
@@ -19,8 +20,9 @@ import {
   Copy,
   ClipboardPaste,
   TextSelect,
+  ListTodo,
 } from 'lucide-react';
-import { workEngines, type WorkEngine } from '../shared/work-engines';
+import { DEFAULT_REMOTE_ACP_MODEL, workEngines, type WorkEngine } from '../shared/work-engines';
 import type { Snapshot } from '../shared/types';
 import type {
   TerminalRecord,
@@ -34,16 +36,14 @@ import type {
 } from '../shared/workbench';
 import { ConfirmAction, Empty, IconButton, Modal, type Act } from './ui';
 import { EnvironmentGuide } from './tool-environment';
-import { Splitter, useSavedPanelWidth } from './chat-widgets';
+import { Splitter, useWorkbenchPanels } from './chat-widgets';
 import {
   ProjectList,
   ProjectForm,
-  ModePicker,
   SessionMenu,
   type SessionMenuTarget,
-  type SessionChoice,
 } from './terminal-projects';
-import { WorkspaceGit, WorkspaceSessions } from './workspace-panels';
+import { fileKey, WorkspaceGit, WorkspaceSessions } from './workspace-panels';
 import { WorkspaceDiff, type WorkDocumentRequest, type WorkDocument } from './workspace-diff';
 import type { WorkTab } from './workspace-tabs';
 import { WorkspaceDock } from './workspace-dock';
@@ -52,35 +52,93 @@ import { FilePreview } from './workspace-preview';
 import { WorkspaceFileIcon } from './workspace-file-icon';
 import { TerminalConfigPanel } from './terminal-config-panel';
 import { compareListOrder } from '../shared/list-order';
+import { SessionCreator, RemoteConnectionCredentials, RemoteConnectionField, type SessionOptions } from './session-creator';
+import { WorktreeProvider, WorktreeTag } from './worktree-tag';
 import { AcpSetup, AcpWorkspace } from './work-acp';
+import { AcpTasks } from './acp-tasks';
+import { activeAcpTask } from '../shared/acp-tasks';
 import { ChatDraftEntry } from './chat-drafts';
-import { attachmentSources } from './attachment-sources';
-import type { Attachment } from '../shared/types';
+import { workspaceDropPaths } from './attachment-sources';
 import './terminal-projects.css';
 
 function Tree({
   inspect,
+  fileModified,
+  fileChanged,
+  saveRevision,
   terminal,
   act,
   width,
   configurationSaved,
-  records,
+  state,
+  openChat,
+  openGit,
   open,
   resume,
+  activeTaskCount = 0,
 }: {
   inspect: (request: WorkDocumentRequest) => void;
+  fileModified: (path: string) => boolean;
+  fileChanged: (path: string, change: 'create' | 'delete' | 'deleteNew' | 'restore') => void;
+  saveRevision: number;
   terminal: TerminalRecord;
   act: Act;
   width: number;
   configurationSaved: () => void;
-  records: TerminalRecord[];
+  state: Snapshot;
+  openChat: (id: string) => void;
+  openGit: (id: string, branch?: string) => void;
   open: (t: TerminalRecord) => void;
   resume: (id: string) => Promise<void>;
+  activeTaskCount?: number;
 }) {
   const [revision, setRevision] = useState(0);
-  const [tab, setTab] = useState<'files' | 'git' | 'sessions' | 'config'>('files');
+  const [tab, setTab] = useState<'files' | 'git' | 'sessions' | 'config' | 'tasks'>('files');
   const [query, setQuery] = useState('');
-  const [menu, setMenu] = useState<{ x: number; y: number; path: string }>();
+  const [menu, setMenu] = useState<TreeEntry & { x: number; y: number }>();
+  const [creating, setCreating] = useState<string>();
+  const [deleting, setDeleting] = useState<string>();
+  const [name, setName] = useState('');
+  const [fileError, setFileError] = useState('');
+  const [busy, setBusy] = useState(false);
+  function startCreate(parent: string) {
+    setMenu(undefined);
+    setFileError('');
+    setName('');
+    setCreating(parent);
+  }
+  async function createFile() {
+    if (!creating || busy) return;
+    setBusy(true);
+    setFileError('');
+    try {
+      const path = await window.yispace.call<string>('terminal.file.create', { id: terminal.id, parent: creating, name });
+      setCreating(undefined);
+      setRevision(value => value + 1);
+      fileChanged(path, 'create');
+      inspect({ source: 'file', path, title: path, startEditing: true });
+    } catch (error) {
+      setFileError(String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function deleteFile() {
+    if (!deleting) return false;
+    if (fileModified(deleting)) {
+      setFileError('此文件有未保存的编辑，请先保存或放弃编辑。');
+      return false;
+    }
+    try {
+      await window.yispace.call('terminal.file.delete', { id: terminal.id, path: deleting, confirmed: true });
+      setRevision(value => value + 1);
+      fileChanged(deleting, 'delete');
+      return true;
+    } catch (error) {
+      setFileError(String(error));
+      return false;
+    }
+  }
   const menuRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!menu) return;
@@ -91,16 +149,16 @@ function Tree({
     window.addEventListener('resize', close);
     return () => window.removeEventListener('resize', close);
   }, [menu]);
-  const contextMenu = (event: React.MouseEvent, path: string) => {
+  const contextMenu = (event: React.MouseEvent, entry: TreeEntry) => {
     event.preventDefault();
     setMenu({
-      path,
+      ...entry,
       x: Math.max(8, Math.min(event.clientX, window.innerWidth - 210)),
-      y: Math.max(38, Math.min(event.clientY, window.innerHeight - 100)),
+      y: Math.max(38, Math.min(event.clientY, window.innerHeight - 150)),
     });
   };
   return (
-    <aside className="terminal-tree" style={{ width, maxWidth: 'none' }}>
+    <aside className="terminal-tree" style={{ width }}>
       <header>
         <div className="terminal-file-tabs" role="tablist" aria-label="终端文件面板">
           {(
@@ -109,8 +167,9 @@ function Tree({
               ['git', '源代码管理', GitBranch],
               ['sessions', '会话', History],
               ['config', '配置文件', Settings2],
+              ['tasks', '任务', ListTodo],
             ] as const
-          ).filter(([key]) => key !== 'config' || terminal.engine === 'codex').map(([key, label, Icon]) => (
+          ).filter(([key]) => (key !== 'config' || terminal.engine === 'codex') && (key !== 'tasks' || terminal.mode === 'acp')).map(([key, label, Icon]) => (
             <button
               key={key}
               role="tab"
@@ -121,12 +180,17 @@ function Tree({
             >
               <Icon size={14} />
               <span>{label}</span>
+              {key === 'tasks' && activeTaskCount > 0 && (
+                <em className="acp-tab-badge" aria-hidden="true">
+                  {activeTaskCount > 99 ? '99+' : activeTaskCount}
+                </em>
+              )}
             </button>
           ))}
         </div>
         <IconButton
           title={
-            { files: '刷新文件树', git: '刷新源代码管理', sessions: '刷新会话列表', config: '刷新配置列表' }[
+            { files: '刷新文件树', git: '刷新源代码管理', sessions: '刷新会话列表', config: '刷新配置列表', tasks: '刷新任务列表' }[
               tab
             ]
           }
@@ -135,17 +199,23 @@ function Tree({
           <RefreshCw size={15} />
         </IconButton>
       </header>
-      {tab === 'git' ? (
+      {tab === 'tasks' && terminal.mode === 'acp' ? (
+        <AcpTasks record={terminal} state={state} revision={revision} open={open} openChat={openChat} />
+      ) : tab === 'git' ? (
         <WorkspaceGit
           key={terminal.workspace}
           workspace={terminal.workspace}
-          revision={revision}
+          terminalId={terminal.id}
+          fileModified={fileModified}
+          fileChanged={fileChanged}
+          revision={revision + saveRevision}
           inspect={inspect}
+          openGit={openGit}
         />
       ) : tab === 'sessions' ? (
         <WorkspaceSessions
           record={terminal}
-          records={records}
+          records={state.terminals}
           revision={revision}
           open={open}
           resume={resume}
@@ -161,7 +231,11 @@ function Tree({
       ) : (
         <>
           <div className="terminal-workspace-path">
+            <WorktreeTag workspace={terminal.workspace} />
             <p title={terminal.workspace}>{terminal.workspace}</p>
+            <IconButton title="新建文件" onClick={() => startCreate(terminal.workspace)}>
+              <FilePlus2 size={15} />
+            </IconButton>
             <IconButton
               title="打开工作区文件夹"
               onClick={() => void act('terminal.reveal', { id: terminal.id })}
@@ -182,7 +256,7 @@ function Tree({
           </label>
           <div className="tree-scroll">
             <TreeBranch
-              key={terminal.id + revision}
+              revision={revision + saveRevision}
               terminalId={terminal.id}
               path={terminal.workspace}
               query={query.trim()}
@@ -192,6 +266,25 @@ function Tree({
             />
           </div>
         </>
+      )}
+      {creating && createPortal(
+        <Modal title="新建文件" onClose={() => { if (!busy) setCreating(undefined); }}>
+          <form className="workbench-form" onSubmit={event => { event.preventDefault(); void createFile(); }}>
+            <p>{creating}</p>
+            <label>文件名<input autoFocus required maxLength={255} value={name} onChange={event => setName(event.target.value)} /></label>
+            {fileError && <p role="alert">{fileError}</p>}
+            <div className="button-row">
+              <button type="button" disabled={busy} onClick={() => setCreating(undefined)}>取消</button>
+              <button className="primary" disabled={busy || !name.trim()}>创建</button>
+            </div>
+          </form>
+        </Modal>, document.body,
+      )}
+      {deleting && createPortal(
+        <ConfirmAction title="删除文件？" label="删除" onClose={() => setDeleting(undefined)} onConfirm={deleteFile}>
+          <p>将永久删除 {deleting}，不会移入回收站。此操作不会自动暂存。</p>
+          {fileError && <p role="alert">{fileError}</p>}
+        </ConfirmAction>, document.body,
       )}
       {menu &&
         createPortal(
@@ -236,6 +329,15 @@ function Tree({
               <Copy size={15} />
               复制路径
             </button>
+            {!menu.link && menu.name.toLowerCase() !== '.git' && (menu.directory ? (
+              <button role="menuitem" onClick={() => startCreate(menu.path)}><FilePlus2 size={15} />新建文件</button>
+            ) : (
+              <button role="menuitem" className="danger" onClick={() => {
+                setMenu(undefined);
+                setFileError('');
+                setDeleting(menu.path);
+              }}><Trash2 size={15} />删除文件</button>
+            ))}
           </div>,
           document.body,
         )}
@@ -243,6 +345,7 @@ function Tree({
   );
 }
 function TreeBranch({
+  revision,
   terminalId,
   openFile,
   query,
@@ -255,7 +358,8 @@ function TreeBranch({
   query?: string;
   path: string;
   act: Act;
-  contextMenu: (event: React.MouseEvent, path: string) => void;
+  revision: number;
+  contextMenu: (event: React.MouseEvent, entry: TreeEntry) => void;
 }) {
   const [entries, setEntries] = useState<TreeEntry[]>();
   const [expanded, setExpanded] = useState<string[]>([]);
@@ -263,9 +367,7 @@ function TreeBranch({
   const [truncated, setTruncated] = useState(false);
   useEffect(() => {
     let cancelled = false;
-    setEntries(undefined);
     setError('');
-    setExpanded([]);
     const timer = setTimeout(
       () => {
         void window.yispace
@@ -289,6 +391,10 @@ function TreeBranch({
       cancelled = true;
       clearTimeout(timer);
     };
+  }, [terminalId, path, query, revision]);
+  useEffect(() => {
+    setEntries(undefined);
+    setExpanded([]);
   }, [terminalId, path, query]);
   if (error) return <p role="alert">{error}</p>;
   if (!entries) return <small className="muted">读取文件夹…</small>;
@@ -303,7 +409,6 @@ function TreeBranch({
             aria-expanded={e.directory ? expanded.includes(e.path) : undefined}
             onDragStart={(event) => {
               event.dataTransfer.setData('application/x-yispace-path', e.path);
-              if (e.directory) event.dataTransfer.setData('application/x-yispace-directory', 'true');
               event.dataTransfer.setData('text/plain', e.path);
               event.dataTransfer.effectAllowed = 'copy';
             }}
@@ -314,7 +419,7 @@ function TreeBranch({
                   old.includes(e.path) ? old.filter((p) => p !== e.path) : [...old, e.path],
                 );
             }}
-            onContextMenu={(event) => contextMenu(event, e.path)}
+            onContextMenu={(event) => contextMenu(event, e)}
           >
             {e.directory ? (
               expanded.includes(e.path) ? (
@@ -331,9 +436,10 @@ function TreeBranch({
               {e.link ? ' ↗' : ''}
             </span>
           </button>
-          {e.directory && expanded.includes(e.path) && (
+          {e.directory && !e.link && expanded.includes(e.path) && (
             <div className="tree-nested">
               <TreeBranch
+                revision={revision}
                 openFile={openFile}
                 terminalId={terminalId}
                 path={e.path}
@@ -350,12 +456,14 @@ function TreeBranch({
   );
 }
 function TerminalView({
+  windows,
   visible,
   position,
   record,
   fontSize,
   report,
 }: {
+  windows: boolean;
   visible: boolean;
   position: { terminal?: number };
   record: TerminalRecord;
@@ -507,7 +615,7 @@ function TerminalView({
       event.preventDefault();
       if (event.type === 'keydown') {
         // ConPTY Win32 input: VK_RETURN, scan 28, CR, key down/up, SHIFT_PRESSED, repeat 1.
-        xterm.input('\x1b[13;28;13;1;16;1_\x1b[13;28;13;0;16;1_', true);
+        xterm.input(windows ? '\x1b[13;28;13;1;16;1_\x1b[13;28;13;0;16;1_' : '\x1b[13;2u', true);
       }
       return false;
     });
@@ -549,7 +657,7 @@ function TerminalView({
       terminal.current = undefined;
       resizeTerminal.current = undefined;
     };
-  }, [record.id]);
+  }, [record.id, windows]);
   useLayoutEffect(() => {
     const xterm = terminal.current;
     if (!visible || !ready || !xterm) return;
@@ -571,22 +679,15 @@ function TerminalView({
   const drop = async (event: React.DragEvent) => {
     event.preventDefault();
     event.stopPropagation();
-    const tree = event.dataTransfer.getData('application/x-yispace-path');
     const target = terminal.current;
     if (!target) return;
     try {
-      const files = Array.from(event.dataTransfer.files);
-      const paths = tree ? [tree] : files.map((f) => window.yispace.filePath(f));
-      if (paths.some((path) => !path)) {
-        const saved = await window.yispace.call<Attachment[]>(
-          'attachment.import',
-          await attachmentSources(files),
-        );
-        await pastePaths(
-          target,
-          saved.map((a) => a.path),
-        );
-      } else if (paths.length) await pastePaths(target, paths);
+      const paths = workspaceDropPaths(event.dataTransfer);
+      if (!paths.length) return;
+      const text = await window.yispace.call<string>('terminal.paths', paths);
+      if (target !== terminal.current) return;
+      target.paste(text);
+      target.focus();
     } catch (e) {
       report(String(e));
     }
@@ -646,7 +747,7 @@ function TerminalView({
       <div
         ref={host}
         className="xterm-host"
-        aria-label="PowerShell 终端"
+        aria-label={windows ? 'PowerShell 终端' : 'Linux 终端'}
         onPasteCapture={(e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -736,23 +837,28 @@ function TerminalView({
   );
 }
 
-export function TerminalPage({ state, act, active, target }: { state: Snapshot; act: Act; active: boolean; target?: { id: string } }) {
-  const list = useSavedPanelWidth(state.settings, act, 'terminalList', 230);
-  const tree = useSavedPanelWidth(state.settings, act, 'terminalTree', 230, {
-    min: 160,
-    max: 420,
-    fraction: 0.25,
-  });
+export interface WorkspaceFiles {
+  fileModified: (path: string) => boolean;
+  deleted: (path: string) => void;
+}
+
+export function TerminalPage({ state, act, active, target, openChat, openGit, workspaceFiles }: {
+  workspaceFiles: Ref<WorkspaceFiles>;
+  state: Snapshot; act: Act; active: boolean; target?: { id: string }; openChat: (id: string) => void; openGit: (id: string, branch?: string) => void;
+}) {
   const [revealCount, setRevealCount] = useState(0);
   const [sessionMenu, setSessionMenu] = useState<SessionMenuTarget>();
-  const [renaming, setRenaming] = useState<{ id: string; document?: boolean }>();
+  const [renaming, setRenaming] = useState<{ id: string; document?: boolean; remoteEndpoint?: string }>();
+  const editingRecord = renaming?.remoteEndpoint ? state.terminals.find(t => t.id === renaming.id) : undefined;
+  const editingDefaultModel = editingRecord?.remoteDefaultModel ?? editingRecord?.acpModel ?? DEFAULT_REMOTE_ACP_MODEL;
+  const [savingEdit, setSavingEdit] = useState(false);
   const [name, setName] = useState('');
   const showMenu = (e: React.MouseEvent, record: TerminalRecord) => {
     e.preventDefault();
     setSessionMenu({
       record,
       x: Math.max(4, Math.min(e.clientX, innerWidth - 180)),
-      y: Math.max(4, Math.min(e.clientY, innerHeight - 258)),
+      y: Math.max(4, Math.min(e.clientY, innerHeight - 296)),
     });
   };
   const [projectForm, setProjectForm] = useState<boolean | TerminalProject>(false);
@@ -764,15 +870,42 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
   const [visited, setVisited] = useState(active);
   const drafts = useRef(new Map<string, ChatDraftEntry>());
   const positions = useRef(new Map<string, { acp?: number; terminal?: number }>());
+  const activeTerminals = state.terminals.filter((t) => !t.archivedAt);
   const selected = state.settings.terminalTabs?.selected;
   const [openDocuments, setOpenDocuments] = useState<WorkDocument[]>([]);
+  const [saveRevision, setSaveRevision] = useState(0);
+  function fileModified(path: string) {
+    return openDocuments.some(doc => doc.source === 'file' && doc.modified && doc.path && fileKey(doc.path) === fileKey(path));
+  }
+  function fileChanged(path: string, change: 'create' | 'delete' | 'deleteNew' | 'restore' | 'save', savedKey?: string) {
+    if (change === 'save') setSaveRevision(value => value + 1);
+    const deleted = change === 'delete' || change === 'deleteNew';
+    setOpenDocuments(tabs => tabs.flatMap(doc => {
+      if (!doc.path || doc.modified || doc.key === savedKey || doc.commit || doc.source === 'edit') return [doc];
+      if (doc.source === 'file') {
+        if (fileKey(doc.path) !== fileKey(path)) return [doc];
+        return deleted ? [] : [{ ...doc, revision: (doc.revision ?? 0) + 1 }];
+      }
+      const repo = state.repositories.find(item => item.id === doc.repo);
+      if ((doc.staged && change !== 'deleteNew') || !repo || fileKey(`${repo.path}/${doc.path}`) !== fileKey(path)) return [doc];
+      return change === 'restore' || deleted ? [] : [{ ...doc }];
+    }));
+  }
+  useImperativeHandle(workspaceFiles, () => ({
+    fileModified,
+    deleted(path) {
+      fileChanged(path, 'deleteNew');
+      setSaveRevision(value => value + 1);
+    },
+  }));
   const [documentKey, setDocumentKey] = useState('');
   const activeDocument = openDocuments.find(
-    (tab) => tab.key === documentKey && state.terminals.some((t) => t.id === tab.owner),
+    (tab) => tab.key === documentKey && activeTerminals.some((t) => t.id === tab.owner),
   );
-  const record = state.terminals.find((t) => t.id === selected);
+  const record = activeTerminals.find((t) => t.id === selected);
   const panelRecord =
-    (activeDocument && state.terminals.find((t) => t.id === activeDocument.owner)) || record;
+    (activeDocument && activeTerminals.find((t) => t.id === activeDocument.owner)) || record;
+  const { workbench, list, files: tree } = useWorkbenchPanels(state.settings, act, 'terminal', !!panelRecord && visited);
   function inspect(request: WorkDocumentRequest, owner = panelRecord?.id) {
     if (!owner) return;
     const key = JSON.stringify([
@@ -785,7 +918,7 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
       !!request.staged,
     ]);
     const file = request.path?.split(/[\\/]/).pop();
-    const label = file ? file + (request.staged ? ' · 已暂存' : '') : request.title;
+    const label = file ? file + (request.commit ? ` · ${request.commit.slice(0, 8)}` : request.staged ? ' · 已暂存' : '') : request.title;
     setOpenDocuments((tabs) =>
       tabs.some((tab) => tab.key === key)
         ? tabs.map((tab) => (tab.key === key ? { ...tab, ...request } : tab))
@@ -796,9 +929,9 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
   const projects = state.terminalProjects.slice().sort(compareListOrder);
   const project = projects.find((p) => p.id === (panelRecord?.projectId ?? focusedProject)) ?? projects[0];
   const tabs = (state.settings.terminalTabs?.ids ?? []).flatMap(
-    (id) => state.terminals.find((t) => t.id === id) ?? [],
+    (id) => activeTerminals.find((t) => t.id === id) ?? [],
   );
-  const documents = openDocuments.filter((tab) => state.terminals.some((t) => t.id === tab.owner));
+  const documents = openDocuments.filter((tab) => activeTerminals.some((t) => t.id === tab.owner));
   const documentTab = (document: WorkDocument): WorkTab => ({
     key: document.key,
     title: document.title,
@@ -858,8 +991,6 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
     setEpochs(old => ({ ...old, [id]: (old[id] ?? 0) + 1 }));
   }
   const [checking, setChecking] = useState(false);
-  const [remoteProject, setRemoteProject] = useState<TerminalProject>();
-  const [remoteError, setRemoteError] = useState('');
   const [newSessionId, setNewSessionId] = useState<string>();
   const [setup, setSetup] = useState<{ engine: WorkEngine; env: AcpEnvironment; proceed: () => void }>();
   async function withAcp(engine: WorkEngine, proceed: () => void | Promise<void>) {
@@ -887,49 +1018,24 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
   }
   useEffect(() => {
     if (!target) return;
-    const session = state.terminals.find(t => t.id === target.id && t.mode === 'acp');
+    const session = activeTerminals.find(t => t.id === target.id && t.mode === 'acp');
     if (session) openTab(session);
   }, [target]);
-  async function createSession(project: TerminalProject, mode: WorkMode, engine: WorkEngine, sessionId?: string,
-    remote?: {endpoint:string;apiKey:string}) {
+  async function createSession(project: TerminalProject, mode: WorkMode, engine: WorkEngine, options: SessionOptions = {}) {
     setChecking(true);
     try {
       const record = await window.yispace.call<TerminalRecord>('terminal.session.create', {
-        projectId: project.id,
-        engine,
-        mode,
-        sessionId,
-        remote,
+        projectId: project.id, engine, mode, ...options,
       });
-      if (!sessionId && mode === 'terminal') setNewSessionId(record.id);
-      setFocusedProject(record.projectId!);
+      if (!options.sessionId && mode === 'terminal') setNewSessionId(record.id);
+      setFocusedProject(project.id);
       setDocumentKey('');
       setRestore(undefined);
-      setRemoteProject(undefined);
+      setPicker(undefined);
       setError('');
-    } catch (e) {
-      if (remote) setRemoteError(String(e));
-      else if (sessionId && restore) setResumeError(String(e));
-      else setError(String(e));
     } finally {
       setChecking(false);
     }
-  }
-  function choose(project: TerminalProject, choice: SessionChoice, engine: WorkEngine) {
-    setPicker(undefined);
-    setFocusedProject(project.id);
-    if (choice === 'remote') {
-      setRemoteError('');
-      setRemoteProject(project);
-      return;
-    }
-    if (choice === 'resume') {
-      setResumeId('');
-      setResumeError('');
-      setRestore({ project, engine });
-      return;
-    }
-    void createSession(project, choice, engine);
   }
   const [transition, setTransition] = useState<{ id: string; to: WorkMode }>();
   const previous = useRef({ id: selected, mode: record?.mode ?? 'terminal' });
@@ -969,11 +1075,42 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
     else void change();
   }
   const [confirm, setConfirm] = useState<
-    { action: 'stop' | 'delete'; target: TerminalRecord } | { action: 'deleteProject'; target: TerminalProject }
+    { action: 'stop' | 'delete' | 'archive'; target: TerminalRecord } | { action: 'deleteProject'; target: TerminalProject }
   >();
+  const [batch, setBatch] = useState<{ initial?: string; ids: string[] }>();
+  const [archiving, setArchiving] = useState(false);
+  const startBatchArchive = (initial?: string) => setBatch({ initial, ids: initial ? [initial] : [] });
+  const batchSelection = new Set(batch?.ids);
+  const archiveIds = batch ? activeTerminals.filter(item => batchSelection.has(item.id)).map(item => item.id) : [];
+  const batchUnsaved = documents.filter(doc => doc.modified && batchSelection.has(doc.owner));
+  useEffect(() => {
+    if (!active) setBatch(undefined);
+  }, [active]);
+  const performArchive = async (ids: string[]) => {
+    const ok = await act('terminal.archive', ids.length === 1 ? ids[0] : ids);
+    if (ok) {
+      const archived = new Set(ids);
+      setOpenDocuments(tabs => tabs.filter(doc => !archived.has(doc.owner)));
+      if (activeDocument && archived.has(activeDocument.owner)) setDocumentKey('');
+    }
+    return !!ok;
+  };
+  const requestArchive = (target: TerminalRecord) => {
+    const targetProcess = state.terminalProcesses.find((p) => p.id === target.id);
+    const busyTurn =
+      targetProcess?.status === 'running' &&
+      (targetProcess.turnStatus === 'working' || targetProcess.turnStatus === 'blocked');
+    const hasUnsaved = documents.some((doc) => doc.owner === target.id && doc.modified);
+    if (busyTurn || hasUnsaved || targetProcess?.status === 'starting' || (target.mode !== 'acp' && targetProcess?.status === 'running')) setConfirm({ action: 'archive', target });
+    else void performArchive([target.id]);
+  };
   const projectDeletion = confirm?.action === 'deleteProject';
+  const projectAffected = projectDeletion
+    ? state.terminals.filter(t => t.projectId === confirm.target.id)
+    : [];
+  const projectArchivedCount = projectAffected.filter(t => !!t.archivedAt).length;
   const affectedIds = new Set(projectDeletion
-    ? state.terminals.filter(t => t.projectId === confirm.target.id).map(t => t.id)
+    ? projectAffected.map(t => t.id)
     : confirm ? [confirm.target.id] : []);
   const unsaved = documents.filter(doc => affectedIds.has(doc.owner) && doc.modified);
   const [restart, setRestart] = useState<{ id: string; name: string }>();
@@ -1000,27 +1137,61 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
     else setProjectForm(true);
   };
   return (
-    <div className="workbench terminal-page" hidden={!active}>
-      <aside className="workbench-list" style={{ width: list.width }}>
+    <WorktreeProvider active={active} environment={environment}>
+    <div ref={workbench} className="workbench terminal-page" hidden={!active}>
+      <aside className="workbench-list" style={{ width: list.width }}
+        onKeyDown={event => {
+          if (batch && !archiving && event.key === 'Escape') {
+            event.preventDefault();
+            setBatch(undefined);
+          }
+        }}>
         <ProjectList
           showMenu={showMenu}
+          startArchive={startBatchArchive}
+          archive={batch && {
+            initial: batch.initial, ids: archiveIds, busy: archiving,
+            setIds: ids => setBatch({ ...batch, ids }),
+          }}
           revealCount={revealCount}
           projects={projects}
           selected={panelRecord}
-          terminals={state.terminals}
+          terminals={activeTerminals}
           busy={checking}
           addProject={() => setProjectForm(true)}
           editProject={setProjectForm}
           deleteProject={target => setConfirm({ action: 'deleteProject', target })}
-          choose={choose}
+          addSession={setPicker}
           open={openTab}
           act={act}
           processes={new Map(state.terminalProcesses.map((p) => [p.id, p]))}
         />
-        <footer>
-          <small>Windows · PowerShell</small>
+        {batch ? (
+          <footer className="project-archive-actions">
+            <span title="可在设置 → 数据管理 → 归档数据中恢复">归档将停止会话进程，保留对话历史。</span>
+            {!!batchUnsaved.length && (
+              <span role="alert">将放弃未保存的修改：{batchUnsaved.map(doc => doc.label).join('、')}</span>
+            )}
+            {archiveIds.length > 500 && <span role="alert">一次最多归档 500 个会话</span>}
+            <div>
+              <button disabled={archiving} onClick={() => setBatch(undefined)}>取消</button>
+              <button className="primary" disabled={archiving || !archiveIds.length || archiveIds.length > 500}
+                onClick={async () => {
+                  setArchiving(true);
+                  try {
+                    if (await performArchive(archiveIds)) setBatch(undefined);
+                  } finally {
+                    setArchiving(false);
+                  }
+                }}>
+                {archiving ? '归档中…' : '确认归档'}
+              </button>
+            </div>
+          </footer>
+        ) : <footer>
+          <small>{environment?.windows ? 'Windows · PowerShell' : environment?.posixShell ? `Linux · ${environment.posixShell}` : ''}</small>
           <button onClick={refresh}>检测环境</button>
-        </footer>
+        </footer>}
       </aside>
       <Splitter {...list.splitter} label="调整终端列表宽度" />
       <section className="workbench-main">
@@ -1036,10 +1207,12 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
             selected={activeDocument?.key ?? selected}
             open={tab => tab.record ? openTab(tab.record) : setDocumentKey(tab.key)}
             close={closeTabs}
+            archiveSession={requestArchive}
+            batchArchive={batch ? undefined : startBatchArchive}
             deleteSession={target => setConfirm({ action: 'delete', target })}
             rename={tab => {
               setName(tab.document?.label ?? tab.label);
-              setRenaming({ id: tab.key, document: !!tab.document });
+              setRenaming({ id: tab.key, document: !!tab.document, remoteEndpoint: tab.record?.remoteEndpoint });
             }}
             reorderSessions={(id, targetId) => void act('terminal.tab', { action: 'move', id, targetId })}
             sessionId={tab => (tab?.record ?? state.terminals.find(t => t.id === tab?.document?.owner))?.sessionId}
@@ -1058,7 +1231,8 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
               if (!visited) return null;
               const doc = tab.document;
               if (doc) return doc.source === 'file' ? (
-                <FilePreview tab={doc} hidden={false}
+                <FilePreview key={doc.revision ?? 0} tab={doc} hidden={false}
+                  onSaved={() => { if (doc.path) fileChanged(doc.path, 'save', doc.key); }}
                   onModified={modified => setOpenDocuments(old =>
                     old.map(item => item.key === doc.key ? { ...item, modified } : item))}
                 />
@@ -1067,8 +1241,8 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
               const position = positions.current.get(record.id) ?? {};
               positions.current.set(record.id, position);
               const visible = active && shown;
-              if (!visible) { delete position.acp; delete position.terminal; }
-              const canStart = !!(environment?.windows && environment.powershell && environment[workEngines[record.engine].cliPath]);
+              if (!visible) delete position.terminal;
+              const canStart = !!(environment && (environment.windows ? environment.powershell : environment.posixShell) && environment[workEngines[record.engine].cliPath]);
               const process = state.terminalProcesses.find(t => t.id === record.id);
               return (
                 <div className="work-session-view">
@@ -1079,13 +1253,21 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
                       key={record.id}
                       reconnect={epochs[record.id] ?? 0}
                       record={record}
-                      provider={state.provider}
+                      state={state}
                       inspect={request => inspect(request, record.id)}
                       drafts={drafts.current}
                       report={setError}
+                      onEditPrompt={async text => {
+                        const fresh = await window.yispace.call<TerminalRecord>('terminal.acp.newChat', record.id);
+                        const draft = drafts.current.get(fresh.id) ?? new ChatDraftEntry();
+                        draft.edit({ text, attachments: [], mentions: [], agentMentions: [] });
+                        drafts.current.set(fresh.id, draft);
+                        openTab(fresh);
+                      }}
                     />
                   ) : canStart ? (
                     <TerminalView
+                      windows={!!environment?.windows}
                       visible={visible}
                       position={position}
                       key={epochs[record.id] ?? 0}
@@ -1109,15 +1291,28 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
               <Splitter {...tree.splitter} reverse label="调整工作区文件宽度" />
               <Tree
                 inspect={inspect}
+                fileModified={fileModified}
+                fileChanged={fileChanged}
+                saveRevision={saveRevision}
                 key={panelRecord.id}
-                records={state.terminals}
+                state={state}
+                openChat={openChat}
+                openGit={openGit}
                 open={openTab}
                 resume={async (id) => {
-                  if (project) await createSession(project, 'terminal', 'codex', id);
+                  if (project) await createSession(project, 'terminal', 'codex', { sessionId: id, workspace: panelRecord.workspace })
+                    .catch(e => setError(String(e)));
                 }}
                 terminal={panelRecord}
                 act={act}
                 width={tree.width}
+                activeTaskCount={
+                  state.acpTasks.filter(
+                    (task) =>
+                      activeAcpTask(task) &&
+                      (task.targetId === panelRecord.id || task.creatorId === panelRecord.id),
+                  ).length
+                }
                 configurationSaved={() => setRestart({ id: panelRecord.id, name: panelRecord.name })}
               />
           </>}
@@ -1125,7 +1320,7 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
         {!activeDocument && record && (
           <footer className="session-actions">
             <div className="session-modes" role="group" aria-label="会话模式">
-              {record.remoteEndpoint ? <small>远程桌面端</small> : workEngines[record.engine].switchModes ? (['terminal', 'acp'] as const).map((mode) => (
+              {record.remoteEndpoint ? <small>ACP api</small> : workEngines[record.engine].switchModes ? (['terminal', 'acp'] as const).map((mode) => (
                 <button
                   key={mode}
                   disabled={checking}
@@ -1171,6 +1366,8 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
               setName(t.name);
               setRenaming(t);
             } else if (action === 'close') closeTabs([t.id]);
+            else if (action === 'archive') requestArchive(t);
+            else if (action === 'batchArchive') startBatchArchive(t.id);
             else if (action === 'delete') setConfirm({ action: 'delete', target: t });
             else if (action === 'restart')
               void act('terminal.restart', t.id).then((ok) => {
@@ -1181,12 +1378,28 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
         />
       )}
       {renaming && (
-        <Modal title={renaming.document ? '重命名标签' : '重命名会话'} onClose={() => setRenaming(undefined)}>
+        <Modal title={renaming.remoteEndpoint ? '编辑 ACP api' : renaming.document ? '重命名标签' : '重命名会话'} onClose={() => { if (!savingEdit) setRenaming(undefined); }}>
           <form
             className="workbench-form"
             onSubmit={async (e) => {
               e.preventDefault();
-              if (renaming.document) {
+              if (savingEdit) return;
+              if (renaming.remoteEndpoint) {
+                const data = new FormData(e.currentTarget);
+                const apiKey = String(data.get('apiKey') ?? '').trim() || undefined;
+                const useYiKey = data.has('useYiKey');
+                const endpoint = String(data.get('endpoint') ?? renaming.remoteEndpoint).trim();
+                const modelId = String(data.get('modelId') ?? editingDefaultModel).trim();
+                setSavingEdit(true);
+                try {
+                  if (await act('terminal.session.edit', { id: renaming.id, name, apiKey, useYiKey, endpoint, modelId })) {
+                    if (apiKey || useYiKey !== !!editingRecord?.remoteUseYiKey || endpoint !== renaming.remoteEndpoint || modelId !== editingDefaultModel) reconnectView(renaming.id);
+                    setRenaming(undefined);
+                  }
+                } finally {
+                  setSavingEdit(false);
+                }
+              } else if (renaming.document) {
                 setOpenDocuments((old) =>
                   old.map((t) => (t.key === renaming.id ? { ...t, label: name.trim() } : t)),
                 );
@@ -1205,7 +1418,11 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
                 onChange={(e) => setName(e.target.value)}
               />
             </label>
-            <button className="primary" disabled={!name.trim()}>
+            {renaming.remoteEndpoint && <>
+              <RemoteConnectionCredentials key={renaming.id} record={editingRecord} provider={state.provider} saving={savingEdit} />
+              <RemoteConnectionField name="modelId" initialValue={editingDefaultModel} saving={savingEdit} />
+            </>}
+            <button className="primary" disabled={savingEdit || !name.trim()}>
               保存
             </button>
           </form>
@@ -1214,6 +1431,7 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
       {projectForm && (
         <ProjectForm
           project={typeof projectForm === 'object' ? projectForm : undefined}
+          defaultWorkspace={state.homeDir}
           act={act}
           close={() => setProjectForm(false)}
           saved={(p) => {
@@ -1223,30 +1441,16 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
         />
       )}
       {picker && (
-        <ModePicker
-          project={picker}
-          choose={(mode, engine) => choose(picker, mode, engine)}
+        <SessionCreator key={picker.id} project={picker} provider={state.provider}
+          create={(mode, engine, options) => createSession(picker, mode, engine, options)}
           close={() => setPicker(undefined)}
+          resume={engine => {
+            setResumeId('');
+            setResumeError('');
+            setRestore({ project: picker, engine });
+            setPicker(undefined);
+          }}
         />
-      )}
-      {remoteProject && (
-        <Modal title="连接远程桌面端" onClose={() => { if (!checking) setRemoteProject(undefined); }}>
-          <form className="workbench-form" onSubmit={e => {
-            e.preventDefault();
-            if (checking) return;
-            const data = new FormData(e.currentTarget);
-            setRemoteError('');
-            void createSession(remoteProject, 'acp', 'antigravity', undefined, {
-              endpoint: String(data.get('endpoint')).trim(), apiKey: String(data.get('apiKey')).trim(),
-            });
-          }}>
-            <label>完整请求路径<input autoFocus required type="url" name="endpoint" spellCheck={false}
-              placeholder="https://example.com/api/sessions" disabled={checking} /></label>
-            <label>API Key<input required type="password" name="apiKey" autoComplete="off" disabled={checking} /></label>
-            {remoteError && <p role="alert">{remoteError}</p>}
-            <button className="primary" disabled={checking}>{checking ? '正在连接…' : '连接并打开'}</button>
-          </form>
-        </Modal>
       )}
       {restore && (
         <Modal
@@ -1259,7 +1463,8 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
             className="workbench-form"
             onSubmit={(e) => {
               e.preventDefault();
-              if (!checking) void createSession(restore.project, 'terminal', restore.engine, resumeId.trim());
+              if (!checking) void createSession(restore.project, 'terminal', restore.engine, { sessionId: resumeId.trim() })
+                .catch(e => setResumeError(String(e)));
             }}
           >
             <label>
@@ -1296,10 +1501,19 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
       )}
       {confirm && (
         <ConfirmAction
-          title={confirm.action === 'stop' ? '停止此终端？' : projectDeletion ? '删除项目？' : '删除会话？'}
-          label={confirm.action === 'stop' ? '确认停止' : '确认删除'}
+          title={
+            confirm.action === 'stop'
+              ? '停止此终端？'
+              : confirm.action === 'archive'
+                ? '归档会话？'
+                : projectDeletion
+                  ? '删除项目？'
+                  : '删除会话？'
+          }
+          label={confirm.action === 'stop' ? '确认停止' : confirm.action === 'archive' ? '确认归档' : '确认删除'}
           onClose={() => setConfirm(undefined)}
           onConfirm={async () => {
+            if (confirm.action === 'archive') return performArchive([confirm.target.id]);
             const method = projectDeletion ? 'terminal.project.delete' : confirm.action === 'stop' ? 'terminal.stop' : 'terminal.delete';
             const ok = await act(method, confirm.target.id);
             if (ok && confirm.action !== 'stop') {
@@ -1311,9 +1525,12 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
         >
           {confirm.action === 'stop' ? (
             <p>将停止「{confirm.target.name}」及其正在运行的命令。已保存的会话可再次恢复。</p>
-          ) : <>
+          ) : confirm.action === 'archive' ? <>
+            <p>「{confirm.target.name}」归档后将停止当前进程，可在设置 → 数据管理 → 归档数据中恢复会话。</p>
+            {unsaved.length > 0 && <p>归档也会放弃以下文件尚未保存的修改：{unsaved.map(doc => doc.label).join('、')}。</p>}
+          </> : <>
             <p>{projectDeletion
-              ? `将从 YiSpace 删除项目「${confirm.target.name}」及其全部 ${affectedIds.size} 个会话。`
+              ? `将从 YiSpace 删除项目「${confirm.target.name}」及其全部 ${affectedIds.size} 个会话${projectArchivedCount > 0 ? `（含 ${projectArchivedCount} 个已归档）` : ''}。`
               : `将删除「${confirm.target.name}」在 YiSpace 中的会话记录。`}
               正在运行的会话将停止。YiSpace 记录删除后不可恢复，工作目录中的文件和工具的原生历史会保留。</p>
             {unsaved.length > 0 && <p>删除也会放弃以下文件尚未保存的修改：{unsaved.map(doc => doc.label).join('、')}。</p>}
@@ -1356,5 +1573,6 @@ export function TerminalPage({ state, act, active, target }: { state: Snapshot; 
         </Modal>
       )}
     </div>
+    </WorktreeProvider>
   );
 }

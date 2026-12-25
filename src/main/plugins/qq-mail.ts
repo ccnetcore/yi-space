@@ -185,6 +185,7 @@ export class QQMail {
   tools(check: () => void, key: string): PluginTools {
     const controller = new AbortController();
     return {
+      namespace: 'qq_mail',
       open: async () =>
         Object.entries(operations).map(([name, [description, schema]]) => ({
           type: 'function',

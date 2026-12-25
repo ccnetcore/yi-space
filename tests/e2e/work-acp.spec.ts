@@ -225,6 +225,10 @@ test('Work checks ACP before switching and keeps one session through both views'
       const configOptions=[{id:'model',type:'select',category:'model',name:'Model',currentValue:'first',options:[{value:'first',name:'模型一'},{value:'second',name:'模型二'},{value:'adapter-only',name:'适配器内置'}]},
         {id:'reasoning_effort',type:'select',category:'thought_level',name:'Effort',currentValue:'medium',options:[{value:'medium',name:'中等'},{value:'high',name:'高'}]}];
       const config=JSON.parse(process.env.CODEX_CONFIG || '{}');
+      const modes = {currentModeId:'read-only',availableModes:[
+        {id:'read-only',name:'Read-only'}, {id:'agent-full-access',name:'Full access'},
+        {id:'permission-profile:review',name:'Review profile'},
+      ]};
       configOptions[0].currentValue=config.model ?? 'first';
       configOptions[1].currentValue=config.model_reasoning_effort ?? 'medium';
       if (config.model && !configOptions[0].options.some(o=>o.value===config.model)) configOptions.pop();
@@ -246,7 +250,11 @@ test('Work checks ACP before switching and keeps one session through both views'
       require('node:readline').createInterface({ input:process.stdin }).on('line',line=>{
         const {id,method,params,result}=JSON.parse(line);
         if(method==='initialize') send({id,result:{protocolVersion:1,agentCapabilities:{loadSession:true,promptCapabilities:{image:true}},authMethods:[]}});
-        if(method==='session/new') send({id,result:{sessionId:require('node:crypto').randomUUID(),configOptions}});
+        if(method==='session/new') send({id,result:{sessionId:require('node:crypto').randomUUID(),configOptions,modes}});
+        if(method==='session/set_mode') {
+          if (!modes.availableModes.some(mode=>mode.id===params.modeId)) send({id,error:{code:-32602,message:'Invalid mode'}});
+          else { modes.currentModeId=params.modeId; send({id,result:{}}); }
+        }
         if(method==='session/load') {
           if (config.model === 'second' && config.model_reasoning_effort === 'high') {
             configOptions[0].currentValue = 'first';
@@ -267,7 +275,8 @@ test('Work checks ACP before switching and keeps one session through both views'
           notify({sessionUpdate:'tool_call',toolCallId:'empty',title:'无输出命令',status:'completed'});
           notify({sessionUpdate:'tool_call',toolCallId:'edit',title:'编辑文件',status:'completed',content:[{type:'diff',path:'fixture.txt',oldText:'before',newText:'after'}]});
           notify({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'回放示例回答'}});
-          setTimeout(()=>send({id,result:{configOptions}}), 650);
+          notify({sessionUpdate:'agent_message_chunk',content:{type:'image',mimeType:'image/png',data:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='}});
+          setTimeout(()=>send({id,result:{configOptions,modes}}), 650);
         }
         if(method==='session/set_config_option'){
           const option = configOptions.find(o=>o.id===params.configId);
@@ -331,7 +340,17 @@ test('Work checks ACP before switching and keeps one session through both views'
     await expect(page.locator('.acp-turn-time')).toHaveCount(0);
     const historyMessage = page.locator('.acp-user-message').first();
     await expect(historyMessage).not.toContainText('base64');
-    await expect(historyMessage.getByRole('img')).toHaveJSProperty('naturalWidth', 1);
+    await expect(historyMessage.getByRole('img', { name: 'image' })).toHaveJSProperty('naturalWidth', 1);
+    const imagePreview = page.getByRole('dialog', { name: '图片预览' });
+    await historyMessage.getByRole('button', { name: '预览图片 image' }).click();
+    await expect(imagePreview.getByRole('img', { name: 'image' })).toHaveJSProperty('naturalWidth', 1);
+    await imagePreview.getByRole('button', { name: '放大' }).click();
+    await expect(imagePreview.locator('output')).toHaveText('125%');
+    await page.keyboard.press('Escape');
+    await expect(imagePreview).toHaveCount(0);
+    await page.locator('.acp-answer').getByRole('button', { name: '预览图片 图片' }).click();
+    await expect(imagePreview.getByRole('img', { name: '图片', exact: true })).toHaveJSProperty('naturalWidth', 1);
+    await imagePreview.getByRole('button', { name: '关闭图片预览' }).click();
     await expect(page.locator('.acp-batch')).toHaveCount(1);
     const batch = page.getByRole('button', {name:/思考与执行已完成/});
     await expect(batch).toHaveAttribute('aria-expanded','false');
@@ -387,6 +406,10 @@ test('Work checks ACP before switching and keeps one session through both views'
       return Math.abs((field.top+field.bottom-icon.top-icon.bottom)/2)<1 && field.left >= icon.right;
     })).toBe(true);
     const recId = (await snapshot()).terminals[0].id;
+    await page.getByRole('button', { name: '审批行为：完全访问' }).click();
+    await expect(page.locator('.permission-picker:popover-open').getByRole('button', { name: 'Review profile' })).toBeVisible();
+    await page.locator('.permission-picker:popover-open').getByRole('button', { name: '只读' }).click();
+    await expect.poll(async () => (await snapshot()).terminals[0].acpPermission).toBe('read-only');
     await page.evaluate((id) => window.yispace.call('terminal.stop', id), recId);
     await expect(page.getByRole('heading', { name: 'ACP 未连接' })).toBeVisible();
     await page.getByRole('button', { name: '重新连接终端', exact: true }).click();
@@ -394,6 +417,9 @@ test('Work checks ACP before switching and keeps one session through both views'
     await expect(connecting).toBeVisible();
     await expect(connecting.locator('.mode-window.acp')).toBeVisible();
     await expect(connecting).toBeHidden({ timeout: 15000 });
+    await page.getByRole('button', { name: '审批行为：只读' }).click();
+    await page.locator('.permission-picker:popover-open').getByRole('button', { name: '完全访问' }).click();
+    await expect(page.getByRole('button', { name: '审批行为：完全访问' })).toBeEnabled();
     await page.getByLabel('ACP 编程指令').fill('检查工作区');
     const input = page.getByLabel('ACP 编程指令');
     await expect(input).toHaveCSS('resize','none');
@@ -406,10 +432,10 @@ test('Work checks ACP before switching and keeps one session through both views'
     await input.fill('检查工作区');
     await page.getByRole('button', { name: /^选择模型，/ }).click();
     const popup = page.locator('.model-picker:popover-open');
-    await expect(popup.locator('h4')).toHaveText(['意心Ai模型库', '自定义模型']);
+    await expect(popup.locator('h4')).toHaveText(['意心Ai模型库', '自定义模型库', '本地工具模型库']);
     await expect(popup.getByRole('group', { name: '意心Ai模型库' }).getByRole('button')).toHaveCount(1);
-    await expect(popup.getByRole('group', { name: '自定义模型' }).getByRole('button', { name: /saved\/custom-model/ })).toBeVisible();
-    await expect(popup.getByRole('button', { name: /适配器内置|messages-only/ })).toHaveCount(0);
+    await expect(popup.getByRole('group', { name: '自定义模型库' }).getByRole('button', { name: /saved\/custom-model/ })).toBeVisible();
+    await expect(popup.getByRole('group', { name: '本地工具模型库' }).getByRole('button', { name: '适配器内置' })).toBeVisible();
     await expect(popup.getByRole('textbox')).toHaveCount(0);
     await popup.getByRole('button', { name: '浏览全部模型' }).click();
     await page.getByRole('dialog', { name: '切换模型' }).getByRole('button', { name: /test\/custom-model/ }).click();
@@ -430,9 +456,8 @@ test('Work checks ACP before switching and keeps one session through both views'
     await page.getByRole('button', { name: /^思考强度，/ }).click();
     await page.getByRole('slider', { name: '思考强度' }).press('End');
     await page.keyboard.press('Escape');
-    await expect(page.getByRole('button', {name:'思考强度，当前为Ultra'})).toBeVisible();
     await expect.poll(async () => (await snapshot()).terminals[0].acpReasoningEffort).toBe('ultra');
-    await page.getByRole('button', {name:'思考强度，当前为Ultra'}).click();
+    await page.getByRole('button', {name:/^思考强度，/}).click();
     await page.getByRole('button', { name: '模型默认' }).click();
     await expect.poll(async () => (await snapshot()).terminals[0].acpReasoningEffort).toBe('default');
     await page.keyboard.press('Escape');
@@ -444,7 +469,9 @@ test('Work checks ACP before switching and keeps one session through both views'
       .locator('.tree-entry')
       .filter({ hasText: 'fixture.txt' })
       .dragTo(page.getByLabel('ACP 编程指令'));
-    await expect(page.getByLabel('移除附件 fixture.txt')).toBeVisible();
+    const droppedPath = `"${join(dir, 'fixture.txt')}"`;
+    await expect(input).toHaveValue('检查工作区 ' + droppedPath + ' ');
+    await expect(page.getByLabel('移除附件 fixture.txt')).toHaveCount(0);
     const pasteScreenshot = () => input.evaluate((el) => {
       const clip = new DataTransfer();
       const bytes = Uint8Array.from(
@@ -455,11 +482,33 @@ test('Work checks ACP before switching and keeps one session through both views'
       el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: clip, bubbles: true, cancelable: true }));
     });
     await pasteScreenshot();
-    await expect(page.getByLabel('移除附件 screen.png')).toBeVisible();
+    const draftFiles = page.locator('.desktop-composer .draft-files');
+    const draftThumbnail = draftFiles.getByRole('button', { name: '预览图片 screen.png' });
+    const draftRemove = draftFiles.getByRole('button', { name: '移除附件 screen.png' });
+    await expect(draftThumbnail.getByRole('img')).toHaveJSProperty('naturalWidth', 1);
+    await draftThumbnail.press('Enter');
+    await expect(imagePreview.getByRole('img', { name: 'screen.png' })).toBeVisible();
+    await page.keyboard.press('=');
+    await expect(imagePreview.locator('output')).toHaveText('125%');
+    await page.keyboard.press('Escape');
+    await expect(imagePreview).toHaveCount(0);
+    await expect(draftThumbnail).toBeFocused();
+    await expect(input).toHaveValue('检查工作区 ' + droppedPath + ' ');
+    await draftRemove.click();
+    await expect(draftFiles).toHaveCount(0);
+    await expect(imagePreview).toHaveCount(0);
+    await pasteScreenshot();
+    await expect(draftRemove).toBeVisible();
     await expect(page.getByRole('button', { name: '切换 Markdown 展示' })).toHaveCount(0);
     await page.getByRole('button', { name: '发送指令' }).click();
     await expect(page.getByRole('button', { name: '停止生成' })).toHaveClass('stop-button');
     await expect(page.locator('.acp-user-message').last().getByRole('img', { name: 'screen.png' })).toHaveJSProperty('naturalWidth', 1);
+    await expect(draftFiles).toHaveCount(0);
+    await page.locator('.acp-user-message').last().getByRole('button', { name: '预览图片 screen.png' }).click();
+    await expect(imagePreview.getByRole('img', { name: 'screen.png' })).toBeVisible();
+    await expect(imagePreview.locator('output')).toHaveText('100%');
+    await imagePreview.getByRole('button', { name: '关闭图片预览' }).click();
+    await expect(imagePreview).toHaveCount(0);
     await expect(page.locator('.acp-working-indicator .acp-turn-time')).toContainText('本轮用时');
     await expect(page.getByRole('status').filter({ hasText: 'Codex 正在工作中' })).toBeVisible();
     const transcript = page.locator('.acp-transcript');
@@ -522,7 +571,7 @@ test('Work checks ACP before switching and keeps one session through both views'
       expect.objectContaining({ type: 'image', mimeType: 'image/png', data: expect.any(String) }),
     );
     expect(blocks).toContainEqual(
-      expect.objectContaining({ type: 'text', text: expect.stringContaining('context proof') }),
+      expect.objectContaining({ type: 'text', text: expect.stringContaining(droppedPath) }),
     );
     await expect(page.locator('.project-session.selected').getByRole('img', { name: '进行中' })).toBeVisible();
     await finishTool('check');
@@ -597,14 +646,14 @@ test('Work checks ACP before switching and keeps one session through both views'
     await expect(queue).toBeHidden();
     await second.click();
     await queue.locator('summary').click();
-    await expect(queue.getByRole('listitem').locator('span')).toHaveText(['第二条指令\n📎 fixture.txt', '第三条指令']);
+    await expect(queue.getByRole('listitem').locator('span')).toHaveText(['第二条指令 ' + droppedPath, '第三条指令']);
     await finishTool('read');
     await finishTool('check');
-    await expect(page.locator('.acp-user').last()).toHaveText('第二条指令\n📎 fixture.txt');
+    await expect(page.locator('.acp-user').last()).toHaveText('第二条指令 ' + droppedPath);
     await expect(queue.locator('summary')).toHaveText('待执行 · 1 条指令');
     await waitForTool('read');
     expect(JSON.parse(readFileSync(join(dir, 'prompt.json'), 'utf8'))).toContainEqual(
-      expect.objectContaining({ type: 'text', text: expect.stringContaining('context proof') }),
+      expect.objectContaining({ type: 'text', text: expect.stringContaining(droppedPath) }),
     );
 
     await page.getByRole('button', { name: '停止生成' }).click();
@@ -645,11 +694,11 @@ test('Work checks ACP before switching and keeps one session through both views'
     await queue.locator('summary').click();
     const withFile = rows.filter({ hasText: 'fixture.txt' });
     await sendNow(withFile);
-    await expect(page.locator('.acp-user').last()).toHaveText('同名指令\n📎 fixture.txt');
+    await expect(page.locator('.acp-user').last()).toHaveText('同名指令 ' + droppedPath);
     await expect(rows.locator('span')).toHaveText(['同名指令', '保留原顺序']);
     await waitForTool('read');
     expect(JSON.parse(readFileSync(join(dir, 'prompt.json'), 'utf8'))).toContainEqual(
-      expect.objectContaining({ type: 'text', text: expect.stringContaining('context proof') }),
+      expect.objectContaining({ type: 'text', text: expect.stringContaining(droppedPath) }),
     );
     await finishPrompt();
     await expect(page.locator('.acp-user').last()).toHaveText('同名指令');
@@ -843,6 +892,12 @@ test('Work checks ACP before switching and keeps one session through both views'
     await desktopMode.click();
     await expect(page.locator('.acp-user').first()).toContainText('长会话内容', { timeout: 15000 });
     await expect.poll(() => transcript.evaluate(el => el.scrollTop)).toBeCloseTo(readingTop, 0);
+    await page.locator('.acp-workspace:visible').getByRole('button', { name: '新建对话' }).click();
+    await expect(page.locator('.acp-workspace:visible').getByRole('heading', { name: '在这个工作区开始编程' })).toBeVisible();
+    const chats = (await snapshot()).terminals;
+    expect(chats).toHaveLength(3);
+    expect(chats[0].sessionId).toBe(session);
+    expect(chats[2]).toMatchObject({ engine:'codex', projectId:chats[0].projectId, mode:'acp', acpPermission:'agent-full-access' });
   } finally {
     await app.close();
   }

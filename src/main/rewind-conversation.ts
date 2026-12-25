@@ -35,6 +35,9 @@ export function rewindConversation(
       .map((run) => run.id),
   );
   const affectedTasks = new Set(removed.flatMap((message) => (message.taskId ? [message.taskId] : [])));
+  for (const delivery of state.deliveries) {
+    if (delivery.taskId && messages.has(delivery.messageId)) affectedTasks.add(delivery.taskId);
+  }
   const tasks = new Set<string>();
   const priorMessages = new Map(prior.map((message) => [message.id, message]));
   for (const task of state.tasks.filter((task) => task.conversationId === conversationId)) {
@@ -42,7 +45,8 @@ export function rewindConversation(
       tasks.add(task.id);
     } else if (affectedTasks.has(task.id) || (task.resultRunId && runs.has(task.resultRunId))) {
       task.status = 'interrupted';
-      task.goal = priorMessages.get(task.sourceMessageId)?.text ?? task.goal;
+      const source = state.deliveries.find(item => item.messageId === task.sourceMessageId && item.taskId === task.id);
+      task.goal = source?.assignedInstructions?.join('\n') ?? priorMessages.get(task.sourceMessageId)?.text ?? task.goal;
       task.changes = task.changes.filter((change) => change.at < target.createdAt);
       task.plan = [];
       task.artifacts = [];
@@ -112,6 +116,7 @@ export function rewindConversation(
   conversation.updatedAt = Date.now();
   return {
     text: target.text,
+    inlineMentions: target.inlineMentions,
     mentions: target.mentions.filter((id) => id === 'all' || conversation.members.includes(id)),
     attachments: state.attachments.filter((file) => target.attachments.includes(file.id)),
     quote: prior.find((message) => message.id === target.quote?.messageId),

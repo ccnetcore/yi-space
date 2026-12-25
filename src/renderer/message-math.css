@@ -1,0 +1,25 @@
+.message-math > .katex {
+  display: inline-block;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  vertical-align: middle;
+  padding-block: 0.12em;
+}
+
+.message-math .katex-display {
+  max-width: 100%;
+  margin: 0.5em 0;
+  padding-block: 0.25em;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.message-math .katex-display > .katex {
+  min-width: max-content;
+}
+
+.message-math-source {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Columns2, GitCompareArrows, RefreshCw } from 'lucide-react';
+import { Columns2, GitCompareArrows, Minus, Plus, RefreshCw } from 'lucide-react';
 import { editPatch, parsePatch, type PatchLine } from './workspace-patch';
 import type { AcpFileEdit } from '../shared/workbench';
 import { IconButton } from './ui';
@@ -7,6 +7,7 @@ import { IconButton } from './ui';
 export interface WorkDocumentRequest {
   repo?: string;
   source?: 'file' | 'edit';
+  startEditing?: boolean;
   operationId?: string;
   edits?: AcpFileEdit[];
   title: string;
@@ -19,6 +20,7 @@ export interface WorkDocument extends WorkDocumentRequest {
   owner: string;
   label: string;
   modified?: boolean;
+  revision?: number;
 }
 
 function DiffCell({ line, sign = '' }: { line?: PatchLine; sign?: string }) {
@@ -112,6 +114,7 @@ export function PatchView({
 }) {
   const [split, setSplit] = useState(true);
   const [page, setPage] = useState(0);
+  const [fontSize, setFontSize] = useState(13);
   useEffect(() => setPage(0), [patch]);
   const { rows, added, removed } = useMemo(() => parsePatch(patch), [patch]);
   const unified = useMemo(
@@ -136,6 +139,13 @@ export function PatchView({
             <b>+{added}</b> −{removed}
           </small>
         )}
+        <div className="diff-font-controls" role="group" aria-label="差异字体大小">
+          <button type="button" aria-label="缩小差异字体" title="缩小差异字体" disabled={fontSize <= 11}
+            onClick={() => setFontSize(size => Math.max(11, size - 1))}><Minus size={14} /></button>
+          <small>{fontSize}px</small>
+          <button type="button" aria-label="放大差异字体" title="放大差异字体" disabled={fontSize >= 20}
+            onClick={() => setFontSize(size => Math.min(20, size + 1))}><Plus size={14} /></button>
+        </div>
         <button
           title="并排对比"
           aria-label="并排对比"
@@ -161,7 +171,8 @@ export function PatchView({
               <span>修改后</span>
             </div>
           )}
-          <div className={'diff-scroll' + (split ? ' split' : '')} key={page + String(split)}>
+          <div className={'diff-scroll' + (split ? ' split' : '')} key={page + String(split)}
+            style={{ '--diff-font-size': fontSize + 'px' } as React.CSSProperties}>
             {split
               ? rows.slice(page * perPage, (page + 1) * perPage).map((row, i) =>
                   row.kind === 'edit' || row.kind === 'context' ? (

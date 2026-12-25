@@ -20,8 +20,9 @@ export function parseDefaultRelease(raw: unknown) {
     throw new Error('正式版本信息无效');
   const version = release.tag_name!.replace(/^v/, '');
   const installer = `YiSpace-${version}-x64-setup.exe`;
+  // A missing blockmap should still allow the updater to fall back to the full installer.
   if (
-    ![installer, `${installer}.blockmap`, 'latest.yml'].every(
+    ![installer, 'latest.yml'].every(
       (name) => Array.isArray(release.assets) && release.assets.some((a) => a.name === name && a.size > 0),
     )
   )

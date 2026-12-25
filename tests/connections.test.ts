@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,7 +23,7 @@ afterEach(() => {
 async function until(condition: () => boolean) {
   await vi.waitFor(() => expect(condition()).toBe(true), { timeout: 1500, interval: 5 });
 }
-function fixture(feishu?: typeof feishuCli, acp?: ConnectionDependencies['acp']) {
+function fixture(feishu?: typeof feishuCli, acp?: ConnectionDependencies['acp'], qqbot?: ConnectionDependencies['qqbot']) {
   const root = mkdtempSync(join(tmpdir(), 'yispace-connections-'));
   const store = new Store(root);
   store.mutate((s) => {
@@ -91,6 +92,7 @@ function fixture(feishu?: typeof feishuCli, acp?: ConnectionDependencies['acp'])
   };
   const dependencies = {
     acp,
+    qqbot,
     feishu,
     encrypt,
     decrypt,
@@ -134,6 +136,7 @@ function fixture(feishu?: typeof feishuCli, acp?: ConnectionDependencies['acp'])
     await until(() => manager.snapshot().records.find((r) => r.id === id)?.status === 'connected');
   };
   const poll = async (id: string, messages: any[], waitForReceive = true) => {
+    await until(() => !(manager as any).polling.has(id));
     inbound.push(...messages);
     (manager as any).nextPoll.delete(id);
     manager.tick();
@@ -209,6 +212,94 @@ function fixture(feishu?: typeof feishuCli, acp?: ConnectionDependencies['acp'])
   };
 }
 
+async function qqFixture() {
+  const sendText = vi.fn(async (_target: unknown, _text: string) => ({}));
+  let bot: EventEmitter;
+  const fixtureData = fixture(undefined, undefined, async () => {
+    bot = new EventEmitter();
+    return Object.assign(bot, {
+      start: async () => { bot.emit('ready'); }, stop: () => {}, sendText,
+    });
+  });
+  const id = await fixtureData.manager.call('connection.create', {
+    kind: 'qqbot', name: 'QQ', conversationId: 'one', appId: '1234', appSecret: 'test',
+  }) as string;
+  await fixtureData.connect(id);
+  const send = async (messageId: string, content: string, senderId = 'owner', group?: string) => {
+    const scope = group ? 'group' : 'c2c';
+    bot.emit('message', {}, { kind: scope, messageId, content, senderId, timestamp: new Date().toISOString(),
+      replyTarget: { scope, targetId: group ?? senderId, msgId: messageId } });
+    fixtureData.manager.tick();
+    await until(() => !(fixtureData.manager as any).receiving.has(id));
+  };
+  const pair = async (scope: 'group' | 'c2c') => {
+    const pairing = await fixtureData.manager.call('connection.qq.pair', { id, scope }) as { code: string };
+    expect(JSON.stringify(fixtureData.manager.snapshot())).not.toContain(pairing.code);
+    return `/bind ${pairing.code}`;
+  };
+  const add = (sender: 'agent' | 'user', text: string, runId?: string) => fixtureData.store.mutate(state =>
+    addMessage(state, { conversationId: 'one', sender, senderId: sender, senderName: 'AI', avatar: '',
+      text, runId, kind: 'text', attachments: [], mentions: [] }));
+  return { fixtureData, id, sendText, send, pair, add };
+}
+
+it('authorizes only the paired QQ sender and group, including commands, and revokes the route on unlink', async () => {
+  const { fixtureData, id, send, pair, add, sendText } = await qqFixture();
+  const { manager, store, stop } = fixtureData;
+  add('user', 'before pairing');
+  const command = await pair('group');
+  await send('wrong-scope', command);
+  await send('unpaired', '/stop');
+  expect(manager.snapshot().records[0].activated).toBe(false);
+  await send('bind', `<@!1234> ${command}`, 'owner', 'group-one');
+  await send('other', 'other sender', 'someone', 'group-one');
+  await send('another', 'other group', 'owner', 'group-two');
+  await send('private', '/stop');
+  await send('valid', 'allowed', 'owner', 'group-one');
+  expect(stop).not.toHaveBeenCalled();
+  expect(store.state.messages.map(message => message.text)).toEqual(['before pairing', 'allowed']);
+  expect(sendText).not.toHaveBeenCalled();
+  expect(manager.snapshot().records[0]).toMatchObject({ activated: true, mode: 'group', chatId: 'group-one' });
+  await manager.call('connection.qq.unbind', id);
+  await fixtureData.connect(id);
+  await send('replay', command, 'owner', 'group-one');
+  expect(manager.snapshot().records[0].activated).toBe(false);
+});
+
+it('uses the QQ delivery for each reply and pushes desktop messages without a passive reply id', async () => {
+  const { fixtureData, send, pair, add, sendText } = await qqFixture();
+  const { store, manager } = fixtureData;
+  await send('bind', await pair('c2c'));
+  await send('first', 'one');
+  await send('second', 'two');
+  await send('rejected', 'private should stay private', 'owner', 'group');
+  store.mutate(state => {
+    for (const [index, message] of state.messages.entries()) {
+      state.deliveries.push({ id: `d-${index}`, messageId: message.id, conversationId: 'one', agentId: 'A',
+        seq: message.seq, state: 'accepted', runId: `run-${index}`, independent: true, createdAt: Date.now() });
+    }
+  });
+  add('agent', 'answer two', 'run-1');
+  add('agent', 'answer one', 'run-0');
+  add('user', 'local input');
+  add('agent', 'local result', 'local');
+  for (const count of [1, 2, 3, 4]) {
+    manager.tick();
+    await until(() => sendText.mock.calls.length === count);
+  }
+  const target = { scope: 'c2c', targetId: 'owner' };
+  expect(sendText.mock.calls).toEqual([
+    [{ ...target, msgId: 'second' }, 'AI\nanswer two'], [{ ...target, msgId: 'first' }, 'AI\nanswer one'],
+    [target, '我\nlocal input'], [target, 'AI\nlocal result'],
+  ]);
+  fixtureData.restart();
+  await until(() => fixtureData.manager.snapshot().records[0].status === 'connected');
+  add('user', 'after restart');
+  fixtureData.manager.tick();
+  await until(() => sendText.mock.calls.length === 5);
+  expect(sendText).toHaveBeenLastCalledWith(target, '我\nafter restart');
+});
+
 it('routes ACP turns only to their originating Weixin or Feishu connection and preserves offline bindings', async () => {
   const replies: ((text: string) => void)[] = [];
   let open = false;
@@ -251,12 +342,25 @@ it('routes ACP turns only to their originating Weixin or Feishu connection and p
   expect(f.sent[0].msg.item_list[0].text_item.text).toBe('微信回答');
   expect(cli.send).toHaveBeenCalledWith('fixture', 'oc_target', '飞书回答', expect.any(String), expect.any(AbortSignal));
   expect(f.receives).toBe(0);
+  const local = f.manager.localAcpTurn('desktop', 'local-turn')!;
+  local('input', '我\n桌面提问');
+  local('reply', '桌面回复');
+  local('reply', '重复回执');
+  for (const count of [2, 3]) {
+    f.manager.tick();
+    await until(() => f.sent.length === count && cli.send.mock.calls.length === count);
+  }
+  expect(f.sent.slice(1).map(item => item.msg.item_list[0].text_item.text)).toEqual(['我\n桌面提问', '桌面回复']);
+  expect(cli.send).toHaveBeenLastCalledWith('fixture', 'oc_target', '桌面回复', expect.any(String), expect.any(AbortSignal));
+  const oldTurn = f.manager.localAcpTurn('desktop', 'before-pause')!;
   await f.poll(wx, [{ ...f.message('stop'), item_list: [{ type: 1, text_item: { text: '/stop' } }] }]);
   expect(acp.stop).toHaveBeenCalledOnce();
   await f.poll(wx, [f.message('later')]);
   await f.manager.call('connection.update', { id: wx, enabled: false });
   await f.manager.call('connection.update', { id: wx, conversationId: 'two' });
   replies[2]('旧绑定回复');
+  oldTurn('reply', '本机旧绑定回复');
+  expect(f.manager.snapshot().activities.some(a => a.connectionId === wx && a.text === '本机旧绑定回复')).toBe(false);
   expect(f.manager.snapshot().activities.some(a => a.text === '旧绑定回复')).toBe(false);
   open = false;
   f.restart();

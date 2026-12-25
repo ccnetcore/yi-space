@@ -1,4 +1,5 @@
 import { toolLabel } from '../shared/tool-info';
+import { chatTimestamp } from '../shared/chat-turns';
 import { TaskActionCard } from './task-action';
 import { ToolOutput } from './tool-output';
 import { Brain, CircleAlert, LoaderCircle, Terminal } from 'lucide-react';
@@ -99,6 +100,7 @@ export function ChatTrace({
     <div
       className={`message trace-message ${reasoning ? 'reasoning-message' : 'tool-message'}`}
       data-trace-id={trace.id}
+      title={chatTimestamp(trace.at)}
       data-timeline-row
     >
       <button
@@ -124,7 +126,7 @@ export function ChatTrace({
               />
             </div>
             {summaries.map((summary) => (
-              <div className="reasoning-row" key={summary.id}>
+              <div className="reasoning-row" key={summary.id} title={chatTimestamp(summary.at)}>
                 <Markdown
                   remarkPlugins={[remarkGfm]}
                   components={{ img: () => <span>[图片]</span>, pre: CopyableCode }}
@@ -138,7 +140,7 @@ export function ChatTrace({
           <details className={`chat-tool ${trace.status ?? ''}`} open={!trace.imported}>
             <summary>
               {active ? <LoaderCircle size={15} className="spin" /> : <Terminal size={15} />}
-              <span title={toolLabel(trace.toolInfo, trace.status)}>
+              <span title={[chatTimestamp(trace.at), toolLabel(trace.toolInfo, trace.status)].filter(Boolean).join(' · ')}>
                 {toolLabel(trace.toolInfo, trace.status) ?? toolNames[trace.title] ?? trace.title}
               </span>
               <small>{status}</small>

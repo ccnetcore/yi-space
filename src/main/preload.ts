@@ -28,5 +28,10 @@ const bridge: Bridge = {
     ipcRenderer.on('yispace:terminal', listener);
     return () => ipcRenderer.removeListener('yispace:terminal', listener);
   },
+  onHostStatus(callback) {
+    const listener = (_event: unknown, context: Parameters<Parameters<Bridge['onHostStatus']>[0]>[0]) => callback(context);
+    ipcRenderer.on('yispace:host-status', listener);
+    return () => ipcRenderer.removeListener('yispace:host-status', listener);
+  },
 };
 contextBridge.exposeInMainWorld('yispace', bridge);

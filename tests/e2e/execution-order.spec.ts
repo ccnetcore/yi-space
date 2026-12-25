@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import type { Snapshot } from '../../src/shared/types';
 
 for (const mode of ['serial', 'parallel'] as const)
-  test(`real runtime ${mode} handoff and wrapped task tools`, async () => {
+  test(`real runtime ${mode} handoff and MCP task tools`, async () => {
     test.setTimeout(90000);
     const root = mkdtempSync(join(tmpdir(), 'YiSpace 执行顺序 '));
     const requests: { model: string; input: string }[] = [];
@@ -51,25 +51,15 @@ for (const mode of ['serial', 'parallel'] as const)
               text: model === 'order-b' ? 'B 已完成：前序凭据 READY-B' : 'C 已完成自己的工作',
               verification: '本地固定回复',
             };
-      const wrapped = !(model === 'order-a' && n === 1);
-      const item = wrapped
-        ? {
-            id: `i-${model}-${n}`,
-            call_id: `c-${model}-${n}`,
-            type: 'custom_tool_call',
-            name: 'exec',
-            namespace: 'functions',
-            input: `await tools.yibot_action(${JSON.stringify(args)});`,
-            status: 'completed',
-          }
-        : {
-            id: `i-${model}-${n}`,
-            call_id: `c-${model}-${n}`,
-            type: 'function_call',
-            name: 'yibot_action',
-            arguments: JSON.stringify(args),
-            status: 'completed',
-          };
+      const item = {
+        id: `i-${model}-${n}`,
+        call_id: `c-${model}-${n}`,
+        type: 'function_call',
+        namespace: 'mcp__chat',
+        name: 'yibot_action',
+        arguments: JSON.stringify(args),
+        status: 'completed',
+      };
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       const emit = (type: string, fields: object) =>
         res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`);
@@ -183,7 +173,7 @@ for (const mode of ['serial', 'parallel'] as const)
             runs: s.runs.length,
             requests: requests.length,
             permissionPrompts: s.interactions.filter((i) => i.kind === 'permission').length,
-            wrappedApplicationTools: true,
+            mcpApplicationTools: true,
             predecessorContext: mode === 'serial',
             realCodex: true,
             localFixture: true,

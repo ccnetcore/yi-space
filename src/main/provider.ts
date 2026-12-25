@@ -9,20 +9,21 @@ export class ProviderError extends Error {
     super(message);
   }
 }
+let logRequestFailure: ((details: Record<string, unknown>) => void) | undefined;
+export function setProviderFailureLogger(logger: (details: Record<string, unknown>) => void) {
+  logRequestFailure = logger;
+}
 export function normalizeBaseUrl(raw: string): string {
   let url: URL;
   try {
     url = new URL(raw.trim());
   } catch {
-    throw new ProviderError('address', 'API 基础地址无效，请包含 https://');
+    throw new ProviderError('address', 'API 基础地址无效，请包含 http:// 或 https://');
   }
   if (url.username || url.password || url.search || url.hash)
     throw new ProviderError('address', '基础地址不能包含凭据、查询或片段');
-  if (
-    url.protocol !== 'https:' &&
-    !(url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))
-  )
-    throw new ProviderError('address', '远程服务必须使用 HTTPS；本机测试可使用 HTTP');
+  if (url.protocol !== 'https:' && url.protocol !== 'http:')
+    throw new ProviderError('address', 'API 基础地址仅支持 HTTP 或 HTTPS 协议');
   if (url.hostname === 'yxai.chat' && url.pathname === '/') url.pathname = '/v1';
   if (/\/responses\/?$|\/models\/?$/.test(url.pathname))
     throw new ProviderError('address', '请填写 API 基础地址，不要包含 /responses 或 /models');
@@ -44,6 +45,7 @@ async function request(url: string, key: string, init: RequestInit = {}) {
   headers.set('Content-Type', 'application/json');
   if (key) headers.set('Authorization', `Bearer ${key}`);
   let response: Response;
+  const startedAt = Date.now();
   try {
     response = await fetch(url, {
       ...init,
@@ -51,10 +53,22 @@ async function request(url: string, key: string, init: RequestInit = {}) {
       signal: AbortSignal.timeout(45000),
       redirect: 'error',
     });
-  } catch {
+  } catch (error) {
+    const target = new URL(url);
+    logRequestFailure?.({ method: init.method ?? 'GET', host: target.host, path: target.pathname,
+      elapsedMs: Date.now() - startedAt, errorType: error instanceof Error ? error.name : 'NetworkError' });
     throw new ProviderError('network', '网络失败或请求超时，请检查地址与网络');
   }
-  if (!response.ok) throw classifyError(response.status, await response.text());
+  if (!response.ok) {
+    const body = await response.text();
+    const failure = classifyError(response.status, body);
+    const target = new URL(url);
+    logRequestFailure?.({ method: init.method ?? 'GET', host: target.host, path: target.pathname,
+      status: response.status, elapsedMs: Date.now() - startedAt, category: failure.category,
+      requestId: response.headers.get('x-request-id') ?? response.headers.get('request-id') ?? undefined,
+      responseType: response.headers.get('content-type') ?? undefined });
+    throw failure;
+  }
   return response;
 }
 export async function discoverModels(base: string, key: string): Promise<string[]> {
@@ -77,13 +91,21 @@ export async function fetchYxCatalog(): Promise<YxCatalog> {
   if (!Array.isArray(rows)) throw new ProviderError('protocol', '模型目录格式无效');
   const models = new Map<string, ModelOption>();
   const messages = new Map<string, ModelOption>();
+  const generateContent = new Map<string, ModelOption>();
+  const antigravityAcp = new Map<string, ModelOption>();
+  const byProtocol = new Map([
+    ['responses', models], ['messages', messages],
+    ['generatecontent', generateContent], ['antigravityacp', antigravityAcp],
+  ]);
   const unsupported = new Set<string>();
   for (const row of rows) {
     const id = typeof row?.modelId === 'string' && row.modelId.trim();
-    if (!id || typeof row.modelApiType !== 'string') continue;
-    const protocol = row.modelApiType.trim().toLowerCase();
+    // The public catalog can serialize ModelApiTypeEnum.AntigravityAcp as its numeric value.
+    const apiType = row?.modelApiType === 7 ? 'AntigravityAcp' : row?.modelApiType;
+    if (!id || typeof apiType !== 'string') continue;
+    const protocol = apiType.trim().toLowerCase();
     if (protocol !== 'responses') unsupported.add(id);
-    const catalog = protocol === 'responses' ? models : protocol === 'messages' ? messages : undefined;
+    const catalog = byProtocol.get(protocol);
     if (!catalog || catalog.has(id)) continue;
     catalog.set(id, {
       id,
@@ -96,7 +118,13 @@ export async function fetchYxCatalog(): Promise<YxCatalog> {
   }
   if (rows.length && !models.size && !unsupported.size)
     throw new ProviderError('protocol', '模型目录缺少模型 ID 或协议');
-  return { models: [...models.values()], messagesModels: [...messages.values()], unsupported: [...unsupported].filter((id) => !models.has(id)) };
+  return {
+    models: [...models.values()],
+    messagesModels: [...messages.values()],
+    generateContentModels: [...generateContent.values()],
+    antigravityAcpModels: [...antigravityAcp.values()],
+    unsupported: [...unsupported].filter((id) => !models.has(id)),
+  };
 }
 export async function testProvider(provider: Pick<Provider, 'baseUrl' | 'defaultModel'>, key: string) {
   if (!key) throw new ProviderError('auth', '请填写 API Key');

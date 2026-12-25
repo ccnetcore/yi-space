@@ -16,7 +16,7 @@ type Mode =
   | 'function-stream'
   | 'custom-stream'
   | 'completed-open'
-  | 'wrapped-terminal'
+  | 'partial-arguments'
   | 'truncated'
   | 'idle'
   | 'upstream-error';
@@ -88,11 +88,8 @@ async function probe(mode: Mode) {
       });
       return; // Must finish from the terminal event without EOF.
     }
-    const custom = ['custom-stream', 'wrapped-terminal', 'truncated'].includes(mode);
-    const input =
-      mode === 'wrapped-terminal'
-        ? 'await tools.yibot_action({action:"report_result",text:"fixture completed"});'
-        : `text(await tools.exec_command(${JSON.stringify(command)}));`;
+    const custom = mode === 'custom-stream';
+    const input = `text(await tools.exec_command(${JSON.stringify(command)}));`;
     const item = custom
       ? {
           id: 'tool',
@@ -116,24 +113,9 @@ async function probe(mode: Mode) {
       item: { ...item, input: '', arguments: '', status: 'in_progress' },
     });
     const finish = () => {
+      if (mode === 'partial-arguments') { res.end(); return; }
       emit('response.output_item.done', { output_index: 0, item });
       const output: object[] = [item];
-      if (mode === 'wrapped-terminal') {
-        const late = {
-          id: 'late',
-          call_id: 'late-call',
-          type: 'function_call',
-          name: 'exec_command',
-          arguments: JSON.stringify(command),
-          status: 'completed',
-        };
-        emit('response.output_item.added', {
-          output_index: 1,
-          item: { ...late, arguments: '', status: 'in_progress' },
-        });
-        emit('response.output_item.done', { output_index: 1, item: late });
-        output.push(late);
-      }
       if (mode === 'truncated') {
         res.end();
         return;
@@ -211,7 +193,6 @@ async function probe(mode: Mode) {
       runtime.respond(
         event.requestId,
         { contentItems: [{ type: 'inputText', text: 'fixture committed' }], success: true },
-        { finish: mode === 'wrapped-terminal' },
       );
     }
   };
@@ -221,14 +202,13 @@ async function probe(mode: Mode) {
     while (!done && Date.now() - waitStart < 30000) await delay(30);
     const marker = join(cwd, 'ran.txt');
     const executions = existsSync(marker) ? readFileSync(marker, 'utf8').trim().split(/\r?\n/).length : 0;
-    const shouldExecute = ['function-stream', 'custom-stream', 'completed-open'].includes(mode);
-    const shouldFail = ['idle', 'truncated', 'upstream-error'].includes(mode);
+    const shouldExecute = ['function-stream', 'custom-stream', 'completed-open', 'truncated'].includes(mode);
+    const shouldFail = ['idle', 'partial-arguments', 'truncated', 'upstream-error'].includes(mode);
     let passed =
       done?.status === (shouldFail ? 'failed' : 'completed') && executions === (shouldExecute ? 1 : 0);
     if (mode === 'idle')
       passed &&= done?.error?.includes('idle timeout waiting for SSE') && done.elapsedMs < 5000;
     if (mode.endsWith('-stream')) passed &&= completedAt - startedAt > idleTimeoutMs * 2;
-    if (mode === 'wrapped-terminal') passed &&= interactions === 1 && requests === 1;
     if (mode === 'upstream-error') passed &&= done?.error?.includes('fixture upstream unavailable');
     const result = {
       mode,
@@ -260,7 +240,7 @@ async function main() {
         'function-stream',
         'custom-stream',
         'completed-open',
-        'wrapped-terminal',
+        'partial-arguments',
         'truncated',
         'idle',
         'upstream-error',

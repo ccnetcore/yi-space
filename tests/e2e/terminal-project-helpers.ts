@@ -6,13 +6,33 @@ export async function createProject(page: Page, name: string, path: string) {
   await form.getByLabel('工作目录').fill(path);
   await form.getByRole('button', { name: '创建项目' }).click();
 }
-export async function projectChoice(page: Page, project: string, group: '终端' | '桌面端' | '从终端恢复', engine = 'Codex Cli') {
+type SessionChoiceGroup = '终端' | '桌面端' | 'ACP api' | '远程模式' | '从终端恢复' | '旧会话恢复';
+export async function projectChoice(
+  page: Page,
+  project: string,
+  group: SessionChoiceGroup,
+  engine = 'Codex Cli',
+) {
   await page.getByRole('button', { name: '在' + project + '中新增', exact: true }).click();
-  await page
-    .getByRole('menu', { name: '项目会话' })
-    .getByRole('group', { name: group, exact: true })
-    .getByRole('menuitem', { name: engine, exact: group !== '桌面端' })
-    .click();
+  const dialog = page.getByRole('dialog', { name: '新增会话 · ' + project });
+  const engineLabel = engine === 'Antigravity CLI' ? 'Antigravity Cli' : engine;
+  if (group === 'ACP api' || group === '远程模式') {
+    await dialog
+      .getByRole('group', { name: '远程模式', exact: true })
+      .getByRole('button', { name: engineLabel })
+      .click();
+  } else {
+    await dialog
+      .getByRole('group', { name: '本地模式', exact: true })
+      .getByRole('button', { name: engineLabel, exact: true })
+      .click();
+    const launchLabel = group === '桌面端' ? '桌面端' : group === '终端' ? '终端' : '旧会话恢复';
+    await dialog
+      .getByRole('group', { name: '启动方式', exact: true })
+      .getByRole('button', { name: new RegExp('^' + launchLabel) })
+      .click();
+  }
+  await dialog.getByRole('button', { name: '启动', exact: true }).click();
 }
 
 export async function hoverDockGuide(page: Page, tab: Locator, pane: Locator, side: string, scope: 'pane' | 'workspace' = 'pane') {

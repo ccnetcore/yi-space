@@ -62,6 +62,7 @@ test('live chat shows loading, summaries, tool output without duplicate loading 
         call_id: `call${n}`,
         type: 'function_call',
         name,
+        ...(name === 'yibot_action' && { namespace: 'mcp__chat' }),
         arguments: JSON.stringify(args),
         status: 'completed',
       };
@@ -197,16 +198,8 @@ test('live chat shows loading, summaries, tool output without duplicate loading 
     await expect(page.locator('.run-activity')).toHaveCount(0);
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(940, 620));
     await page.evaluate(async () => {
-      const {
-        onboarded,
-        sidebarWidth,
-        composerHeight,
-        userProfile,
-        presetAgentsVersion,
-        signedOut,
-        ...settings
-      } = (await window.yispace.call<any>('snapshot')).settings;
-      await window.yispace.call('settings.save', { ...settings, theme: 'light' });
+      const { workspaceRoot, concurrency, fontSize } = (await window.yispace.call<any>('snapshot')).settings;
+      await window.yispace.call('settings.save', { workspaceRoot, concurrency, fontSize, theme: 'light' });
     });
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
     await expect(page.locator('.header-activity')).toBeVisible();

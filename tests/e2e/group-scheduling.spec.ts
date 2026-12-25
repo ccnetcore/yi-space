@@ -68,6 +68,7 @@ for (const mode of ['goal', 'invite'] as const)
           id: `t-${model}-${n}`,
           type: 'function_call',
           call_id: `call-${model}-${n}`,
+          namespace: 'mcp__chat',
           name: 'yibot_action',
           arguments: JSON.stringify({
             action,
@@ -247,10 +248,13 @@ for (const mode of ['goal', 'invite'] as const)
         expect((await bubble.innerText()).trim()).not.toBe('');
       }
       await history.locator('summary').click();
-      await page.screenshot({
-        path: test.info().outputPath(`${evidence}-${mode}-settled.png`),
-        animations: 'disabled',
+      // Capture the settled Electron window even when the test desktop is in the background.
+      const png = await app.evaluate(async ({ BrowserWindow }) => {
+        const image = await BrowserWindow.getAllWindows()[0].capturePage(undefined, { stayAwake: true });
+        if (image.isEmpty()) throw new Error('Could not capture the settled group conversation');
+        return image.toPNG().toString('base64');
       });
+      writeFileSync(test.info().outputPath(`${evidence}-${mode}-settled.png`), Buffer.from(png, 'base64'));
       await openCompletedTask(page, s.tasks.find(t => !t.parentId)!.goal);
       await page.getByRole('tab', { name: '成员任务' }).click();
       await page.getByRole('button', { name: '查看子任务', exact: true }).first().click();

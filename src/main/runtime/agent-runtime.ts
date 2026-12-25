@@ -12,12 +12,14 @@ export interface RuntimeOptions {
   executable: string;
   home: string;
   cwd: string;
+  additionalDirectories?: string[];
   model: string;
   reasoningEffort?: ReasoningEffort;
   baseUrl: string;
   apiKey: string;
   instructions: string;
   threadId?: string;
+  conversationTitle?: string;
   permissionMode?: PermissionMode;
   requestRetries?: number;
 }
@@ -25,7 +27,7 @@ export type RuntimeEvent =
   | { type: 'thread'; threadId: string }
   | { type: 'turn'; turnId: string }
   | { type: 'text'; itemId: string; delta: string }
-  | { type: 'textDone'; itemId: string; text: string; phase?: 'commentary' | 'partial_answer' | 'final_answer' | null }
+  | { type: 'textDone'; itemId: string; text: string; phase?: 'commentary' | 'partial_answer' | 'final_answer' | null; recovered?: boolean }
   | { type: 'thinking'; itemId?: string; detail: string; append?: boolean; status?: 'started' | 'completed' }
   | {
       type: 'tool';
@@ -41,10 +43,11 @@ export type RuntimeEvent =
   | { type: 'interaction'; requestId: string | number; method: string; payload: Record<string, unknown> }
   | { type: 'resolved'; requestId: string | number }
   | { type: 'contextEstimate'; used: number; window?: number }
+  | { type: 'usage'; usage: import('../yxai-usage-report').ReportableTokenUsage }
   | { type: 'done'; status: 'completed' | 'failed' | 'interrupted'; error?: string }
   | { type: 'error'; message: string; willRetry?: boolean };
 export interface AgentRuntime {
-  start(input: RuntimeInput): Promise<{ threadId: string; turnId: string }>;
+  start(input: RuntimeInput): Promise<{ threadId: string; turnId?: string }>;
   steer(input: RuntimeInput): Promise<void>;
   cancel(): Promise<void>;
   respond(id: string | number, result: unknown, options?: { finish?: boolean }): void;
@@ -52,3 +55,6 @@ export interface AgentRuntime {
   onEvent: (event: RuntimeEvent) => void;
 }
 export type RuntimeFactory = (options: RuntimeOptions) => AgentRuntime;
+export class RpcError extends Error {
+  constructor(message: string, public code?: number) { super(message); }
+}

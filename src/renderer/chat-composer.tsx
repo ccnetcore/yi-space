@@ -1,22 +1,23 @@
 import {
   memo,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
   type ComponentPropsWithRef,
+  type ReactNode,
   type RefObject,
 } from 'react';
-import { AtSign, CircleStop, Paperclip, Puzzle, Quote, Send, X } from 'lucide-react';
+import { AtSign, CircleStop, Paperclip, Quote, Send, X } from 'lucide-react';
 import remarkGfm from 'remark-gfm';
 import type { Agent, Conversation, Interaction, Snapshot } from '../shared/types';
 import { MessageMarkdown } from './message-markdown';
-import { ComposerGit, ComposerModels, Picker } from './composer-controls';
+import { ComposerGit, ComposerModels } from './composer-controls';
 import { ChatDraftEntry } from './chat-drafts';
-import { PluginLogo } from './plugin-logo';
-import { PluginSwitch } from './plugin-switch';
-import { availablePlugin } from '../shared/plugins';
-import { DraftFileCard } from './file-card';
+import { editDraftText, replaceDraftRange, splitDraftMentions } from './acp-draft-mentions';
+import { useCapabilityPicker } from './capability-picker';
+import { DraftFileCard } from './draft-file-card';
 import { Avatar, IconButton, type Act } from './ui';
 
 export function MarkdownToggle({ showMarkdown, toggle }: { showMarkdown: boolean; toggle: () => void }) {
@@ -103,14 +104,19 @@ export function ComposerEditor({
   preview,
   send,
   onKeyDown,
+  backdrop,
+  highlighted,
   ...props
 }: ComponentPropsWithRef<'textarea'> & {
   preview: boolean;
   send: () => void;
   value: string;
+  backdrop?: ReactNode;
+  highlighted?: boolean;
 }) {
   return (
-    <div className="composer-editor">
+    <div className="composer-editor" data-highlighted={highlighted && !preview ? 'true' : undefined}>
+      {!preview && backdrop}
       <textarea
         {...props}
         hidden={preview}
@@ -129,7 +135,7 @@ export function ComposerEditor({
 }
 
 export function ChatComposer({
-  plugins,
+  pluginKey,
   provider,
   openGit,
   draftEntry,
@@ -147,12 +153,11 @@ export function ChatComposer({
   importFiles,
   pasteClipboard,
   pickFiles,
-  mentionName,
   onSent,
   openSettings,
   editorReset,
 }: {
-  plugins: Snapshot['plugins'];
+  pluginKey: string;
   draftEntry: ChatDraftEntry;
   conversation: Conversation;
   input: RefObject<HTMLTextAreaElement | null>;
@@ -170,21 +175,49 @@ export function ChatComposer({
   importFiles: (files: File[]) => Promise<void>;
   pasteClipboard: () => Promise<void>;
   pickFiles: () => Promise<void>;
-  mentionName: (id: string) => string;
   onSent: () => void;
   openSettings: () => void;
   editorReset: number;
 }) {
   const { draft: composer, sending } = useSyncExternalStore(draftEntry.subscribe, draftEntry.read);
-  const { text: draft, mentions, attachments, quote, replyTo, publishTask } = composer;
-  const selectable = plugins.filter(availablePlugin);
-  const selected = selectable.filter((p) => c.pluginIds?.includes(p.id));
+  const capabilities = useCapabilityPicker(draftEntry, input, { conversationId: c.id }, pluginKey, {
+    workspace: c.workspace ?? contacts[0]?.workspace,
+  });
+  const { text: draft, agentMentions, attachments, quote, replyTo, publishTask } = composer;
+  const backdrop = useRef<HTMLDivElement>(null);
   const [mentionPicker, setMentionPicker] = useState(false);
   const [showMarkdown, setShowMarkdown] = useState(false);
   const [mentionQuery, setMentionQuery] = useState('');
   const [mentionIndex, setMentionIndex] = useState(0);
   const mentionRange = useRef<{ start: number; end: number } | undefined>(undefined);
   const compositionStart = useRef(0);
+  const nextCaret = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    const caret = nextCaret.current;
+    if (caret === undefined) return;
+    nextCaret.current = undefined;
+    input.current?.focus();
+    input.current?.setSelectionRange(caret, caret);
+  }, [agentMentions, input]);
+  const highlighted = !!agentMentions.length && !showMarkdown;
+  useLayoutEffect(() => {
+    const editor = input.current;
+    const layer = backdrop.current;
+    if (!editor || !layer) return;
+    const sync = () => {
+      layer.style.width = `${editor.clientWidth}px`;
+      layer.scrollTop = editor.scrollTop;
+      layer.scrollLeft = editor.scrollLeft;
+    };
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(editor);
+    editor.addEventListener('scroll', sync);
+    return () => {
+      observer.disconnect();
+      editor.removeEventListener('scroll', sync);
+    };
+  }, [highlighted, input]);
   const lastReset = useRef(editorReset);
   useEffect(() => {
     if (lastReset.current === editorReset) return;
@@ -201,23 +234,28 @@ export function ChatComposer({
     mentionRange.current = undefined;
     setMentionPicker(false);
   }
-  function selectMention(id: string) {
-    const range = mentionRange.current;
-    draftEntry.edit({
-      mentions: mentions.includes(id) ? mentions : [...mentions, id],
-      text: range ? draft.slice(0, range.start) + draft.slice(range.end) : draft,
-    });
+  function replaceRange(start: number, end: number, member?: { id: string; name: string }) {
+    const label = member ? '@' + member.name : '';
+    const edit = replaceDraftRange(draft, agentMentions, start, end, label);
+    if (member) {
+      edit.agentMentions.push({ key: member.id, start, label });
+      edit.agentMentions.sort((left, right) => left.start - right.start);
+    }
+    nextCaret.current = start + label.length;
+    draftEntry.edit(edit);
     closeMention();
     setMentionQuery('');
-    requestAnimationFrame(() => {
-      input.current?.focus();
-      if (range) input.current?.setSelectionRange(range.start, range.start);
-    });
+  }
+  function selectMention(member: { id: string; name: string }) {
+    const range = mentionRange.current;
+    if (range) replaceRange(range.start, range.end, member);
   }
   function detectMention(value: string, caret: number, inserted: string) {
     if (c.kind !== 'group' || replyTo) return;
-    const match = /@([^@\r\n]*)$/.exec(value.slice(0, caret));
-    if (match && (match.index === mentionRange.current?.start || inserted.includes('@'))) {
+    const match = /[@＠]([^@＠\r\n]*)$/.exec(value.slice(0, caret));
+    if (match && (match.index === mentionRange.current?.start || /[@＠]/.test(inserted)) &&
+        !draftEntry.read().draft.agentMentions.some(ref => ref.start === match.index) &&
+        (!match[1] || !/[\s，。！？、：；,!?;:]/u.test(match[1]) || contacts.some(member => member.name.includes(match[1])))) {
       mentionRange.current = { start: match.index, end: caret };
       setMentionQuery(match[1]);
       setMentionIndex(0);
@@ -227,7 +265,7 @@ export function ChatComposer({
     }
   }
   async function send() {
-    if (sending || importingFiles || (!draft.trim() && !attachments.length)) return;
+    if (sending || importingFiles || capabilities.restoring || (!draft.trim() && !attachments.length)) return;
     if (!replyTo && !hasKey) {
       openSettings();
       return;
@@ -237,15 +275,19 @@ export function ChatComposer({
     const result = replyTo
       ? await act('interaction.respond', { id: replyTo, text: draft })
       : await act('message.send', {
+          capabilityIds: capabilities.ids,
           conversationId: c.id,
           text: draft,
           attachments: attachments.map((x) => x.id),
-          mentions,
+          ...(agentMentions.length && {
+            inlineMentions: agentMentions.map(({ key, start, label }) => ({ id: key, start, label })),
+          }),
           quoteId: quote?.id,
           clientId,
           createTask: publishTask,
         });
     draftEntry.finishSend(composer, !!result);
+    if (!result && !replyTo) capabilities.refresh();
     if (result) {
       closeMention();
       setShowMarkdown(false);
@@ -256,7 +298,7 @@ export function ChatComposer({
   return (
     <div
       className={`composer ${draggingFiles ? 'dragging-files' : ''}`}
-      style={{ height: height + (attachments.length ? 96 : 0) }}
+      style={{ height: height + (attachments.length ? 96 : 0) + (capabilities.hasSelection ? 32 : 0) }}
       onPaste={(e) => {
         closeMention();
         if (e.clipboardData.files.length) {
@@ -300,7 +342,8 @@ export function ChatComposer({
               active={mentionPicker}
               onClick={() => {
                 setShowMarkdown(false);
-                mentionRange.current = undefined;
+                const start = input.current?.selectionStart ?? draft.length;
+                mentionRange.current = { start, end: input.current?.selectionEnd ?? start };
                 setMentionQuery('');
                 setMentionIndex(0);
                 setMentionPicker(!mentionPicker);
@@ -310,42 +353,8 @@ export function ChatComposer({
               <AtSign size={21} />
             </IconButton>
           )}
-          <Picker
-            label="会话插件"
-            appearance="chat-plugin-toggle"
-            panelClass="chat-plugin-menu"
-            caption={
-              <>
-                {selected.length ? (
-                  selected.slice(0, 3).map((p) => <PluginLogo key={p.id} id={p.id} size={14} />)
-                ) : (
-                  <Puzzle size={14} />
-                )}
-                插件{selected.length > 3 && ' · ' + selected.length}
-              </>
-            }
-          >
-            {() => (
-              <>
-                {selectable.map((p) => (
-                  <PluginSwitch
-                    key={p.id}
-                    label={p.name}
-                    checked={!!c.pluginIds?.includes(p.id)}
-                    onChange={(selected) =>
-                      void act('plugin.select', { conversationId: c.id, id: p.id, selected })
-                    }
-                  >
-                    <PluginLogo id={p.id} size={20} />
-                    <span className="plugin-name">{p.name}</span>
-                  </PluginSwitch>
-                ))}
-                {!selectable.length && <small>可在「插件」中开启要使用的插件。</small>}
-                {running && <small>更改从下一轮执行生效。</small>}
-              </>
-            )}
-          </Picker>
-          <label className="publish-task-toggle" title="勾选后发送为任务；计划与执行由 Agent 安排">
+          {capabilities.trigger}
+          <label className="publish-task-toggle" title="发布为独立任务；忙碌成员按队列等待。同一工作目录有任务运行时，待其结束后再开始，避免并行修改。">
             <input
               type="checkbox"
               checked={publishTask}
@@ -392,11 +401,11 @@ export function ChatComposer({
               className={index === mentionIndex ? 'selected' : ''}
               onMouseDown={(e) => e.preventDefault()}
               onMouseEnter={() => setMentionIndex(index)}
-              onClick={() => selectMention(a.id)}
+              onClick={() => selectMention(a)}
             >
               <Avatar value={a.avatar} size={28} />
               {a.name}
-              {mentions.includes(a.id) && ' ✓'}
+              {agentMentions.some(ref => ref.key === a.id) && ' ✓'}
             </button>
           ))}
           {!mentionOptions.length && <p className="muted">没有匹配的群成员</p>}
@@ -418,14 +427,10 @@ export function ChatComposer({
           </IconButton>
         </div>
       )}
-      {mentions.length > 0 && (
-        <div className="mention-chips">
-          {mentions.map((x) => (
-            <button key={x} onClick={() => draftEntry.edit({ mentions: mentions.filter((a) => a !== x) })}>
-              @{mentionName(x)} ×
-            </button>
-          ))}
-        </div>
+      {c.kind === 'group' && publishTask && agentMentions.length > 0 && !replyTo && (
+        <small className="publish-task-routing-hint">
+          分别 @ 成员并写明各自的任务，会逐人分派；共用一条指令时由首位成员协调。同一工作目录按队列执行。
+        </small>
       )}
       {attachments.length > 0 && (
         <div className="draft-files">
@@ -439,12 +444,22 @@ export function ChatComposer({
           ))}
         </div>
       )}
+      {capabilities.content}
       <ComposerEditor
         preview={showMarkdown}
+        highlighted={highlighted}
+        backdrop={highlighted && (
+          <div ref={backdrop} className="chat-mention-backdrop" aria-hidden="true">
+            {splitDraftMentions(draft, agentMentions).map((part, index) => part.kind === 'text' ? part.text : (
+              <mark key={index} data-member-id={part.ref.key}>{part.ref.label}</mark>
+            ))}
+            {draft.endsWith('\n') && '\u200b'}
+          </div>
+        )}
         send={() => void send()}
         ref={input}
         aria-label="消息输入"
-        aria-expanded={mentionPicker}
+        aria-expanded={mentionPicker || capabilities.open}
         aria-controls={mentionPicker ? `mentions-${c.id}` : undefined}
         aria-activedescendant={
           mentionPicker && mentionOptions[mentionIndex]
@@ -453,8 +468,10 @@ export function ChatComposer({
         }
         value={draft}
         onChange={(e) => {
-          draftEntry.edit({ text: e.target.value });
+          draftEntry.edit(editDraftText(draft, e.target.value, agentMentions, e.target.selectionStart));
           const event = e.nativeEvent as InputEvent;
+          if (!event.inputType?.startsWith('insertFromPaste')) capabilities.detect(e.target.value,e.target.selectionStart);
+          else capabilities.close();
           if (event.inputType?.startsWith('insertFromPaste')) closeMention();
           else if (!event.isComposing)
             detectMention(e.target.value, e.target.selectionStart, event.data ?? '');
@@ -470,8 +487,21 @@ export function ChatComposer({
             e.data || value.slice(compositionStart.current, selectionStart),
           );
         }}
-        onBlur={closeMention}
+        onBlur={()=>{closeMention();capabilities.close();}}
+        onClick={() => { closeMention(); capabilities.close(); }}
         onKeyDown={(e) => {
+          if(capabilities.handle(e))return;
+          if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) closeMention();
+          if (e.key === 'Backspace' || e.key === 'Delete') {
+            const { selectionStart, selectionEnd } = e.currentTarget;
+            const target = selectionStart === selectionEnd && agentMentions.find(ref =>
+              selectionStart === (e.key === 'Backspace' ? ref.start + ref.label.length : ref.start));
+            if (target) {
+              e.preventDefault();
+              replaceRange(target.start, target.start + target.label.length);
+              return;
+            }
+          }
           if (mentionPicker) {
             if (e.key === 'Escape') {
               e.preventDefault();
@@ -489,9 +519,9 @@ export function ChatComposer({
                 ?.scrollIntoView({ block: 'nearest' });
               return;
             }
-            if (e.key === 'Enter' || e.key === 'Tab') {
+            if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) {
               e.preventDefault();
-              if (mentionOptions[mentionIndex]) selectMention(mentionOptions[mentionIndex].id);
+              if (mentionOptions[mentionIndex]) selectMention(mentionOptions[mentionIndex]);
               return;
             }
           }
@@ -519,6 +549,7 @@ export function ChatComposer({
           label={sending ? '保存中…' : publishTask && !replyTo ? '发布任务' : '发送'}
           disabled={
             sending ||
+            capabilities.restoring ||
             importingFiles ||
             (!!replyTo && reply?.state !== 'pending') ||
             (!draft.trim() && !attachments.length)

@@ -17,7 +17,8 @@ export function EnvironmentGuide({
   act: Act;
 }) {
   if (!environment) return <p className="muted">正在检查本机环境…</p>;
-  if (kind === 'terminal' && !environment.windows) return <p className="notice">终端目前仅支持 Windows。</p>;
+  if (kind === 'terminal' && !(environment.windows ? environment.powershell : environment.posixShell))
+    return <p className="notice">主机未找到可用的终端 Shell，请检查安装和 PATH 后重新检测。</p>;
   const tool = workEngines[engine];
   const install = workInstallArgs(engine, 'cli');
   const command = install ? 'npm ' + install.join(' ') : '';
@@ -33,11 +34,11 @@ export function EnvironmentGuide({
   );
   return (
     <div className="environment-guide">
-      <strong>{kind === 'terminal' ? '安装 ' + tool.name + ' CLI' : '安装 Git for Windows'}</strong>
+      <strong>{kind === 'terminal' ? '安装 ' + tool.name + ' CLI' : '安装 Git'}</strong>
       <p>
         {kind === 'terminal'
-          ? '在 PowerShell 中运行以下命令，安装完成后重新检测。'
-          : '安装 Git for Windows，并选择将 Git 添加到 PATH，完成后重新检测。'}
+          ? '在主机终端运行以下命令，安装完成后重新检测。'
+          : '在主机上安装 Git 并添加到 PATH，完成后重新检测。'}
       </p>
       {kind === 'terminal' ? (
         <>
@@ -55,7 +56,7 @@ export function EnvironmentGuide({
           </div>
           <small>首次运行 {tool.name} 时，按终端中的提示完成登录。</small>
         </>
-      ) : (
+      ) : environment.windows && (
         <button onClick={() => void act('link.open', 'https://git-scm.com/download/win')}>
           下载 Git for Windows
         </button>

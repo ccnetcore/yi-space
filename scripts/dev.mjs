@@ -1,17 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createServer } from 'vite';
-import { build } from 'esbuild';
 import electron from 'electron';
-await build({
-  entryPoints: ['src/main/index.ts', 'src/main/preload.ts'],
-  outdir: 'dist/main',
-  bundle: true,
-  platform: 'node',
-  target: 'node24',
-  format: 'cjs',
-  external: ['electron', 'electron-updater'],
-  sourcemap: true,
-});
+import './build-main.mjs';
 const server = await createServer();
 await server.listen();
 const env = { ...process.env, YISPACE_DEV_URL: 'http://127.0.0.1:5173' };

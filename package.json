@@ -1,14 +1,20 @@
 {
   "name": "yispace",
-  "version": "0.6.0",
+  "version": "0.7.4",
   "private": true,
   "description": "YiSpace 意空间 · 本地 AI 联系人与任务协作",
   "author": "YiSpace",
   "license": "MIT",
   "main": "dist/main/index.js",
   "scripts": {
+    "postinstall": "node scripts/patch-chat-adapter.cjs",
     "dev": "node scripts/dev.mjs",
     "build": "vite build && node scripts/build-main.mjs",
+    "build:headless": "node scripts/build-headless.mjs",
+    "start:headless": "node dist/headless/headless.js",
+    "check:headless-config": "node dist/headless/headless.js --check-config",
+    "test:headless": "npm run build:headless && tsx scripts/headless-contract.ts",
+    "package:linux": "npm run build:headless && node scripts/package-headless-linux.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:runtime": "tsx scripts/runtime-smoke.ts",
@@ -23,6 +29,7 @@
   "dependencies": {
     "@agentclientprotocol/sdk": "2.12.1",
     "@modelcontextprotocol/sdk": "1.32.2",
+    "@tencent-connect/qqbot-nodejs": "1.1.0",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/xterm": "6.0.0",
     "acorn": "8.19.0",
@@ -31,6 +38,7 @@
     "fflate": "0.8.3",
     "highlight.js": "11.11.1",
     "imapflow": "2.12.2",
+    "katex": "0.16.47",
     "lucide-react": "0.468.0",
     "mailparser": "3.15.2",
     "node-pty": "1.1.0",
@@ -41,19 +49,26 @@
     "react-dom": "19.2.0",
     "react-markdown": "10.1.0",
     "remark-gfm": "4.0.1",
+    "remark-math": "6.0.0",
+    "smol-toml": "1.9.1",
+    "ws": "^8.23.2",
+    "yaml": "2.9.1",
     "zod": "4.1.12"
   },
   "devDependencies": {
+    "@agentclientprotocol/codex-acp": "2.13.0",
     "@openai/codex": "0.172.0",
     "@openai/codex-sdk": "0.172.0",
     "@playwright/test": "1.56.1",
     "@types/node": "24.10.0",
     "@types/react": "19.2.2",
     "@types/react-dom": "19.2.2",
+    "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "5.1.0",
     "electron": "45.3.1",
     "electron-builder": "26.18.0",
     "esbuild": "0.25.12",
+    "patch-package": "8.0.1",
     "prettier": "3.6.2",
     "selfsigned": "3.0.1",
     "tsx": "4.20.6",
@@ -91,13 +106,25 @@
     },
     "files": [
       "dist/**/*",
+      "!dist/headless/**/*",
       "package.json",
       "assets/licenses/**/*",
       "assets/plugins/**/*",
-      "THIRD_PARTY_NOTICES.md",
-      "LICENSE"
+      "THIRD_PARTY_NOTICES.md"
     ],
     "extraResources": [
+      {
+        "from": "node_modules/@agentclientprotocol/codex-acp/dist/index.js",
+        "to": "codex-acp/index.mjs"
+      },
+      {
+        "from": "node_modules/@agentclientprotocol/codex-acp/LICENSE",
+        "to": "codex-acp/LICENSE"
+      },
+      {
+        "from": "assets/icon.ico",
+        "to": "icon.ico"
+      },
       {
         "from": "node_modules/@openai/codex-win32-x64/vendor",
         "to": "codex",
@@ -122,8 +149,9 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "perMachine": false,
-      "allowElevation": false,
+      "perMachine": true,
+      "packElevateHelper": true,
+      "include": "assets/windows-install.nsh",
       "createDesktopShortcut": true,
       "deleteAppDataOnUninstall": false,
       "guid": "dd2234a6-8883-55c5-9f75-c2d574f79311",

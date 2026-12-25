@@ -76,11 +76,6 @@ export function approvalToolCalls(tool: string, args: unknown): CommandCall[] | 
   }
 }
 
-export function applicationCall(tool: string, args: unknown) {
-  if (tool === 'exec' && object(args) && Object.keys(args).some((k) => k !== 'input')) return;
-  const calls = approvalToolCalls(tool, args);
-  return calls?.length === 1 && calls[0].tool === 'yibot_action' ? calls[0] : undefined;
-}
 export function approvalCommands(tool: string, args: unknown): CommandCall[] | undefined {
   const calls = approvalToolCalls(tool, args);
   return calls?.every((c) => commandCall(c.tool, c.args)) ? calls : undefined;

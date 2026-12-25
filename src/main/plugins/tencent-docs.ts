@@ -7,6 +7,7 @@ import { toolResult, type PluginTools } from './plugin-tools';
 
 const endpoint = 'https://docs.qq.com/openapi/mcp';
 export class DocsTools implements PluginTools {
+  namespace = 'tencent_docs';
   private client = new Client({ name: 'YiSpace', version: '0.4' });
   private catalog = new Map<string, Tool>();
   constructor(

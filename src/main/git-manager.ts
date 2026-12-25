@@ -1,11 +1,22 @@
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { basename, isAbsolute, join, relative, resolve } from 'node:path';
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import { Store, id } from './store';
 import { LocalTools, directory, runFile } from './local-tools';
-import type { GitFile, GitRepository, GitStatus, WorkspaceBranches } from '../shared/workbench';
+import { createWorktree, linkedWorktreeRoot, planWorktree } from './git-worktrees';
+import { workspaceMutationPath } from './workspace-file';
+import { gitNewFileStatus, type GitCommitFile, type GitFile, type GitRepository, type GitStatus, type WorkspaceBranches } from '../shared/workbench';
 
 const ID = z.string().min(1).max(150);
+const gitPath = z.string().min(1).max(4000).refine(path => !path.includes('\0'));
+const commitHash = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
+const commitDiff = [
+  'show', '--format=', '--no-color', '--no-ext-diff', '--no-textconv', '--no-show-signature',
+  '--root', '--diff-merges=first-parent', '--find-renames',
+];
+const label = z.string().trim().max(80).refine((value) => !/[\x00-\x1f\x7f]/.test(value));
+const groupName = label.refine((value) => !!value && value !== '未分组', '请输入有效的分组名称');
+const groupTarget = z.object({ project: z.string().min(1).max(80) }).strict();
 const text = z
   .string()
   .trim()
@@ -34,17 +45,23 @@ export function parseGitStatus(output: string): GitFile[] {
 }
 export class GitManager {
   private locks = new Set<string>();
+  private worktreeQueues = new Map<string, Promise<void>>();
   constructor(
     private store: Store,
     private tools: LocalTools,
+    private trashItem?: (path: string) => Promise<void>,
   ) {}
   get busy() {
-    return this.locks.size > 0;
+    return this.locks.size > 0 || this.worktreeQueues.size > 0;
   }
-  private repository(value: unknown) {
+  private repositoryRecord(value: unknown) {
     const key = ID.parse(value);
     const repo = this.store.state.repositories.find((r) => r.id === key);
     if (!repo) throw new Error('仓库记录不存在');
+    return repo;
+  }
+  private repository(value: unknown) {
+    const repo = this.repositoryRecord(value);
     directory(repo.path);
     return repo;
   }
@@ -56,7 +73,7 @@ export class GitManager {
       tools.git,
       [
         '--no-pager',
-        ...(['add', 'restore', 'rm', 'diff', 'show'].includes(args[0]) ? ['--literal-pathspecs'] : []),
+        ...(['add', 'restore', 'rm', 'diff', 'ls-files'].includes(args[0]) ? ['--literal-pathspecs'] : []),
         '-c',
         'core.quotepath=false',
         ...args,
@@ -64,7 +81,7 @@ export class GitManager {
       {
         cwd,
         allowFailure,
-        timeout: network ? 120000 : 30000,
+        timeout: args[0] === 'worktree' && args[1] === 'add' ? 0 : network ? 120000 : 30000,
         env: { ...this.tools.env(), GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' },
       },
     );
@@ -92,6 +109,21 @@ export class GitManager {
       this.locks.delete(key);
     }
   }
+  async addWorktree(path: string, name?: string): Promise<string> {
+    const root = directory(path);
+    const common = await this.run(root, ['rev-parse', '--git-common-dir']);
+    const key = directory(resolve(root, common.stdout.trimEnd()));
+    // Linked checkouts share branch names. Choose automatic numbers inside the same queue.
+    const previous = this.worktreeQueues.get(key) ?? Promise.resolve();
+    const operation = previous.then(() => this.lock(root, () => createWorktree(root, name, this.run.bind(this))));
+    const tail = operation.then(() => {}, () => {});
+    this.worktreeQueues.set(key, tail);
+    try {
+      return await operation;
+    } finally {
+      if (this.worktreeQueues.get(key) === tail) this.worktreeQueues.delete(key);
+    }
+  }
   async status(repo: GitRepository): Promise<GitStatus> {
     // Status fields are fetched as one coherent refresh; a failed command is surfaced instead of hiding data.
     const results = await Promise.all([
@@ -109,10 +141,12 @@ export class GitManager {
       this.run(repo.path, ['remote', '-v']),
       this.run(repo.path, ['stash', 'list', '--format=%gd%x00%gs']),
       this.run(repo.path, ['rev-parse', '--git-path', 'MERGE_HEAD']),
+      this.run(repo.path, ['rev-parse', '--git-path', 'rebase-merge']),
+      this.run(repo.path, ['rev-parse', '--git-path', 'rebase-apply/rebasing']),
       this.run(repo.path, ['config', '--get', 'user.name'], true),
       this.run(repo.path, ['config', '--get', 'user.email'], true),
     ]);
-    const [status, branch, upstream, counts, refs, log, remotes, stashes, merge, user, email] = results;
+    const [status, branch, upstream, counts, refs, log, remotes, stashes, mergePath, rebaseMergePath, rebaseApplyPath, user, email] = results;
     const [ahead, behind] = counts.stdout.trim().split(/\s+/).map(Number);
     return {
       branch: branch.stdout.trim() || '分离 HEAD',
@@ -124,11 +158,11 @@ export class GitManager {
         .trim()
         .split('\n')
         .filter(Boolean)
-        .map((line) => {
+        .flatMap((line) => {
           const [name, head, upstream, full] = line.trim().split('\0');
-          return { name, current: head === '*', remote: full.startsWith('refs/remotes/'), upstream };
-        })
-        .filter((b) => !b.name.endsWith('/HEAD')),
+          if (!full || full.endsWith('/HEAD') || name.endsWith('/HEAD')) return [];
+          return [{ name, current: head === '*', remote: full.startsWith('refs/remotes/'), upstream }];
+        }),
       commits: log.stdout
         .trim()
         .split('\n')
@@ -157,9 +191,23 @@ export class GitManager {
           const [ref, message] = line.split('\0');
           return { ref, message };
         }),
-      merging: existsSync(resolve(repo.path, merge.stdout.trim())),
+      merging: existsSync(resolve(repo.path, mergePath.stdout.trim())),
+      rebasing: existsSync(resolve(repo.path, rebaseMergePath.stdout.trim())) || existsSync(resolve(repo.path, rebaseApplyPath.stdout.trim())),
       user: { name: user.stdout.trim(), email: email.stdout.trim() },
     };
+  }
+  private async commitFiles(repo: GitRepository, commit: string) {
+    const { stdout } = await this.run(repo.path, [...commitDiff, '--name-status', '-z', commit, '--']);
+    const tokens = stdout.split('\0');
+    const files: GitCommitFile[] = [];
+    for (let offset = 0; tokens[offset];) {
+      const status = tokens[offset++][0];
+      const originalPath = status === 'R' || status === 'C' ? tokens[offset++] : undefined;
+      const path = tokens[offset++];
+      if (!path) throw new Error('无法读取提交文件列表');
+      files.push({ status, path, originalPath });
+    }
+    return files;
   }
   private async changedPaths(repo: GitRepository, paths: string[]) {
     const status = parseGitStatus(
@@ -170,7 +218,66 @@ export class GitManager {
         throw new Error(`改动列表已变化，请刷新：${p}`);
     return status;
   }
+  private async mutationWorkspace(repo: GitRepository, terminalId?: string) {
+    const workspace = terminalId === undefined ? repo.path :
+      this.store.state.terminals.find(item => item.id === terminalId)?.workspace;
+    if (!workspace || directory(workspace) !== workspace || await this.root(repo.path) !== repo.path)
+      throw new Error('工作区或仓库路径已变化，请刷新');
+    return workspace;
+  }
+  private async deleteNewFile(repo: GitRepository, path: string, expectedStatus: string, terminalId?: string) {
+    if (!this.trashItem) throw new Error('当前环境不支持移至回收站');
+    const workspace = await this.mutationWorkspace(repo, terminalId);
+    const entry = async () => {
+      const files = await this.changedPaths(repo, [path]);
+      const matches = files.filter(file => file.path === path || file.originalPath === path);
+      if (matches.length !== 1 || matches[0].path !== path) throw new Error('文件状态不明确，请刷新');
+      return matches[0];
+    };
+    const indexEntry = async () => (await this.run(repo.path, ['ls-files', '--stage', '-z', '--', path])).stdout;
+    const staged = expectedStatus !== '??';
+    const index = staged ? await indexEntry() : '';
+    const file = await entry();
+    if (gitNewFileStatus(file) !== expectedStatus ||
+        (staged && /^100(?:644|755) [0-9a-f]+ 0\t([^\0]+)\0$/.exec(index)?.[1] !== path))
+      throw new Error('只能删除状态未变化、无冲突的新增文件，请刷新');
+    const target = workspaceMutationPath(repo.path, path);
+    if (relative(repo.path, target).split(sep).join('/') !== path || !lstatSync(target).isFile())
+      throw new Error('只能删除仓库内的单个普通文件');
+    if (workspace !== repo.path) workspaceMutationPath(workspace, target);
+    try {
+      await this.trashItem(target);
+    } catch (error) {
+      throw new Error(`移至回收站失败，未取消暂存：${String(error)}`);
+    }
+    if (staged) {
+      try {
+        await this.mutationWorkspace(repo, terminalId);
+        const remaining = await entry();
+        if (remaining.index !== 'A' || remaining.worktree !== 'D' || await indexEntry() !== index)
+          throw new Error('文件或暂存区已变化');
+        await this.run(repo.path, ['rm', '--cached', '--', path]);
+      } catch (error) {
+        throw new Error(`文件已移至回收站，但取消暂存失败，请检查暂存区：${String(error)}`);
+      }
+    }
+    return '已将新增文件移至回收站';
+  }
   async call(method: string, raw: unknown): Promise<unknown> {
+    if (method === 'git.worktree.root') {
+      const path = text.parse(raw);
+      if (!existsSync(path) || !(await this.tools.inspect()).git) return null;
+      return linkedWorktreeRoot(directory(path), this.run.bind(this));
+    }
+    if (method === 'git.worktree.plan' || method === 'git.worktree.create') {
+      const { path, name } = z.object({ path: text, name: z.string().max(120).optional() }).parse(raw);
+      if (method === 'git.worktree.create') {
+        if (!name) throw new Error('请输入 Worktree 名称');
+        return this.addWorktree(path, name);
+      }
+      if (!(await this.tools.inspect()).git) return { available: false, reason: '未检测到 Git' };
+      return planWorktree(path, name, this.run.bind(this));
+    }
     if (method === 'git.workspaceBranches') {
       const path = text.parse(raw);
       if (!existsSync(path) || !(await this.tools.inspect()).git) return null;
@@ -183,6 +290,54 @@ export class GitManager {
         this.run(root, ['ls-files', '--unmerged', '-z']),
       ]);
       return { root, branch: head.stdout.trim() || '分离 HEAD', branches: refs.stdout.trim().split(/\r?\n/).filter(Boolean), conflicted: !!unmerged.stdout } satisfies WorkspaceBranches;
+    }
+    if (method === 'git.project.create') {
+      const { name } = z.object({ name: groupName }).strict().parse(raw);
+      return this.store.mutate((state) => {
+        const groups = (state.settings.gitProjectGroups ??= []);
+        if (groups.includes(name)) throw new Error('分组名称已存在');
+        groups.push(name);
+        return true;
+      });
+    }
+    if (method === 'git.project.rename' || method === 'git.project.delete') {
+      const { project, name } = method === 'git.project.rename'
+        ? groupTarget.extend({ name: groupName }).parse(raw)
+        : { ...groupTarget.parse(raw), name: undefined };
+      return this.store.mutate((state) => {
+        const groups = state.settings.gitProjectGroups ?? [];
+        const index = groups.indexOf(project);
+        if (index < 0) throw new Error('分组不存在');
+        if (name === undefined) groups.splice(index, 1);
+        else {
+          if (name !== project && groups.includes(name)) throw new Error('分组名称已存在');
+          groups[index] = name;
+        }
+        for (const repo of state.repositories) {
+          if (repo.project !== project) continue;
+          if (name === undefined) delete repo.project;
+          else repo.project = name;
+        }
+        return true;
+      });
+    }
+    if (method === 'git.project.set') {
+      const { id, project, alias } = z.object({ id: ID, project: label, alias: label.optional() }).strict().parse(raw);
+      return this.store.mutate(s => {
+        const repo = s.repositories.find(r => r.id === id);
+        if (!repo) throw new Error('仓库记录不存在');
+        const groups = (s.settings.gitProjectGroups ??= []);
+        if (project && !groups.includes(project)) groups.push(groupName.parse(project));
+        if (project) repo.project = project;
+        else delete repo.project;
+        if (alias) repo.alias = alias;
+        else if (alias !== undefined) delete repo.alias;
+        return true;
+      });
+    }
+    if (method === 'git.changes') {
+      const repo = this.repository(raw);
+      return parseGitStatus((await this.run(repo.path, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])).stdout);
     }
     if (method === 'git.add') return this.add(await this.root(text.parse(raw)));
     if (method === 'git.init') {
@@ -218,7 +373,7 @@ export class GitManager {
       });
     }
     if (method === 'git.remove') {
-      const repo = this.repository(raw);
+      const repo = this.repositoryRecord(raw);
       if (this.locks.has(repo.path)) throw new Error('仓库正在执行操作');
       this.store.mutate((s) => {
         s.repositories = s.repositories.filter((r) => r.id !== repo.id);
@@ -226,35 +381,30 @@ export class GitManager {
       return true;
     }
     if (method === 'git.status') return this.status(this.repository(raw));
+    if (method === 'git.commitFiles') {
+      const { id, commit } = z.object({ id: ID, commit: commitHash }).strict().parse(raw);
+      return this.commitFiles(this.repository(id), commit);
+    }
     if (method === 'git.diff') {
       const p = z
         .object({
           id: ID,
-          path: text.optional(),
+          path: gitPath,
           staged: z.boolean().default(false),
-          commit: z
-            .string()
-            .regex(/^[0-9a-f]{40,64}$/)
-            .optional(),
+          commit: commitHash.optional(),
         })
         .strict()
         .parse(raw);
       const repo = this.repository(p.id);
-      if (p.commit)
-        return (
-          await this.run(repo.path, [
-            'show',
-            '--no-color',
-            '--no-ext-diff',
-            '--no-textconv',
-            '--format=fuller',
-            '--stat',
-            '--patch',
-            p.commit,
-            '--',
-          ])
-        ).stdout;
-      if (!p.path) throw new Error('请选择需要查看的文件');
+      if (p.commit) {
+        const file = (await this.commitFiles(repo, p.commit)).find(item => item.path === p.path);
+        if (!file) throw new Error('此提交中没有该文件的改动');
+        const paths = file.originalPath ? [file.originalPath, file.path] : [file.path];
+        const pathspecs = paths.flatMap(path => paths.some(other => other.startsWith(path + '/'))
+          ? [`:(literal)${path}`]
+          : [`:(literal)${path}`, `:(exclude,literal)${path}/`]);
+        return (await this.run(repo.path, [...commitDiff, '--patch', p.commit, '--', ...pathspecs])).stdout;
+      }
       const files = await this.changedPaths(repo, [p.path]);
       if (files.find((f) => f.path === p.path)?.index === '?') {
         const path = resolve(repo.path, p.path),
@@ -289,6 +439,7 @@ export class GitManager {
           'stage',
           'unstage',
           'discard',
+          'deleteNew',
           'commit',
           'fetch',
           'pull',
@@ -297,6 +448,12 @@ export class GitManager {
           'branch.switch',
           'branch.delete',
           'merge',
+          'merge.continue',
+          'rebase',
+          'rebase.continue',
+          'rebase.abort',
+          'resolve.ours',
+          'resolve.theirs',
           'merge.abort',
           'stash.save',
           'stash.apply',
@@ -306,9 +463,13 @@ export class GitManager {
           'remote.remove',
           'identity',
         ]),
-        paths: z.array(text).max(10000).optional(),
+        paths: z.array(gitPath).max(10000).optional(),
+        expectedStatus: z.enum(['??', 'A ', 'AM']).optional(),
+        terminalId: ID.optional(),
         message: z.string().trim().max(16000).optional(),
         name: text.optional(),
+        expectedBranch: text.optional(),
+        remoteBranch: z.boolean().optional(),
         remote: text.optional(),
         url: text.optional(),
         email: text.optional(),
@@ -333,6 +494,11 @@ export class GitManager {
         if (!p.confirmed) throw new Error('请先确认此操作');
       };
       let result: { stdout: string; stderr: string; code: number };
+      if (p.action === 'deleteNew') {
+        confirm();
+        if (p.paths?.length !== 1 || !p.expectedStatus) throw new Error('请选择一个新增文件并确认其状态');
+        return this.deleteNewFile(repo, p.paths[0], p.expectedStatus, p.terminalId);
+      }
       if (['stage', 'unstage', 'discard'].includes(p.action)) {
         if (!p.paths?.length) throw new Error('请选择文件');
         const files = await this.changedPaths(repo, p.paths);
@@ -361,13 +527,21 @@ export class GitManager {
             : await run(['restore', '--staged', '--', ...paths]);
         } else {
           confirm();
-          if (p.paths.some((path) => files.find((f) => f.path === path)?.index === '?'))
-            throw new Error('未跟踪文件不会自动删除，请在资源管理器处理');
+          const workspace = await this.mutationWorkspace(repo, p.terminalId);
+          for (const path of p.paths) {
+            const file = files.find(item => item.path === path);
+            if (!file || file.conflict || !['M', 'D'].includes(file.worktree))
+              throw new Error('只能还原已跟踪、无冲突的未暂存修改或删除');
+            workspaceMutationPath(workspace, resolve(repo.path, path), true);
+          }
           result = await run(['restore', '--worktree', '--', ...p.paths]);
         }
       } else
         switch (p.action) {
           case 'commit': {
+            const state = await this.status(repo);
+            if (state.merging || state.rebasing)
+              throw new Error('Complete the active merge or rebase from the Git page.');
             const staged = await this.run(repo.path, ['diff', '--cached', '--quiet'], true);
             if (staged.code === 0) throw new Error('没有已暂存的改动');
             result = await run(['commit', '-m', requireValue(p.message, '提交说明')]);
@@ -403,7 +577,42 @@ export class GitManager {
             result = await run(['branch', '-d', '--', await ref(p.name)]);
             break;
           case 'merge':
-            result = await run(['merge', '--no-edit', '--', await ref(p.name)]);
+          case 'rebase': {
+            if (p.action === 'rebase') confirm();
+            const state = await this.status(repo);
+            if (state.merging || state.rebasing || state.files.some(file => file.conflict))
+              throw new Error('Finish the current merge or rebase and resolve conflicts first.');
+            if (!state.branches.some(branch => branch.current) || (p.expectedBranch && state.branch !== p.expectedBranch))
+              throw new Error('Current branch changed or HEAD is detached. Refresh and try again.');
+            const source = state.branches.find(branch => branch.name === p.name && branch.remote === !!p.remoteBranch);
+            if (!source || source.current) throw new Error('Choose a valid branch other than the current branch.');
+            const full = 'refs/' + (source.remote ? 'remotes/' : 'heads/') + source.name;
+            result = await run(p.action === 'merge' ? ['merge', '--no-edit', '--', full] : ['rebase', full]);
+            break;
+          }
+          case 'resolve.ours':
+          case 'resolve.theirs': {
+            confirm();
+            if (p.paths?.length !== 1) throw new Error('Choose one conflicted file.');
+            const path = p.paths[0];
+            const file = (await this.changedPaths(repo, [path])).find(item => item.path === path);
+            if (!file?.conflict) throw new Error('The file is no longer conflicted. Refresh and try again.');
+            const ours = p.action === 'resolve.ours';
+            const missing = (ours ? ['DD', 'DU', 'UA'] : ['DD', 'UD', 'AU']).includes(file.index + file.worktree);
+            if (missing) result = await run(['rm', '--', path]);
+            else {
+              await run(['restore', ours ? '--ours' : '--theirs', '--worktree', '--', path]);
+              result = await run(['add', '--', path]);
+            }
+            break;
+          }
+          case 'merge.continue':
+          case 'rebase.continue':
+            result = await this.run(repo.path, ['-c', 'core.editor=true', p.action.split('.')[0], '--continue']);
+            break;
+          case 'rebase.abort':
+            confirm();
+            result = await run(['rebase', '--abort']);
             break;
           case 'merge.abort':
             confirm();

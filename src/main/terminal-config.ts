@@ -7,15 +7,19 @@ import type { CodexConfigFile, CodexConfigDocument, CodexConfigName } from '../s
 export const CODEX_CONFIG_FILES = ['config.toml', 'auth.json'] as const;
 const LIMIT = 1024 * 1024;
 
+export function codexHomeFromEnvironment(environment: NodeJS.ProcessEnv) {
+  const setting = Object.entries(environment).find(
+    ([key]) => key.toUpperCase() === 'CODEX_HOME',
+  )?.[1];
+  if (setting && !isAbsolute(setting)) throw new Error('CODEX_HOME 必须是绝对文件夹路径');
+  return setting ? resolve(setting) : join(homedir(), '.codex');
+}
+
 export class TerminalConfig {
   constructor(private environment: () => NodeJS.ProcessEnv) {}
 
   private root() {
-    const setting = Object.entries(this.environment()).find(
-      ([key]) => key.toUpperCase() === 'CODEX_HOME',
-    )?.[1];
-    if (setting && !isAbsolute(setting)) throw new Error('CODEX_HOME 必须是绝对文件夹路径');
-    return setting ? resolve(setting) : join(homedir(), '.codex');
+    return codexHomeFromEnvironment(this.environment());
   }
 
   private file(name: CodexConfigName): CodexConfigFile {

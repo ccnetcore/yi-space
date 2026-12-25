@@ -5,10 +5,12 @@ import { join, resolve } from 'node:path';
 export function resolveDataRoot(userHome: string, env: NodeJS.ProcessEnv = process.env) {
   const override = env.YISPACE_DATA_DIR || env.YIBOT_DATA_DIR;
   if (override) return resolve(override);
+  const hidden = join(userHome, '.yispace');
   const current = join(userHome, 'yispace');
   const legacy = join(userHome, 'yibot');
-  if (existsSync(join(current, 'config'))) return current;
-  return existsSync(join(legacy, 'config')) ? legacy : current;
+  const roots = [hidden, current, legacy];
+  return roots.find(root => existsSync(databasePath(root))) ??
+    roots.find(root => existsSync(join(root, 'config'))) ?? hidden;
 }
 
 export function databasePath(root: string) {

@@ -17,7 +17,7 @@ afterEach(() => {
 
 it('uses the new data root for a fresh user and preserves legacy configuration in place', () => {
   const userHome = fixture();
-  expect(resolveDataRoot(userHome, {})).toBe(join(userHome, 'yispace'));
+  expect(resolveDataRoot(userHome, {})).toBe(join(userHome, '.yispace'));
   const legacy = join(userHome, 'yibot');
   mkdirSync(join(legacy, 'config', 'electron'), { recursive: true });
   expect(resolveDataRoot(userHome, {})).toBe(legacy);
@@ -37,6 +37,8 @@ it('reopens and backs up the old database without creating an empty replacement'
   const userHome = fixture();
   const root = join(userHome, 'yibot');
   const original = new Store(root);
+  mkdirSync(join(userHome, '.yispace', 'config'), { recursive: true });
+  mkdirSync(join(userHome, 'yispace', 'config'), { recursive: true });
   original.mutate((s) => {
     s.settings.onboarded = true;
     s.settings.workspaceRoot = join(root, 'original workspace');

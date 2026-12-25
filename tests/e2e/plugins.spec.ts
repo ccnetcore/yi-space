@@ -1,9 +1,10 @@
 import { launchTestElectron } from './launch-electron';
 import { test, expect, type Locator } from '@playwright/test';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Store } from '../../src/main/store';
+import type { Snapshot } from '../../src/shared/types';
 
 async function expectSwitchTrack(control: Locator, checked: boolean) {
   const track = control.locator('.plugin-switch-track');
@@ -26,11 +27,73 @@ async function expectSwitchTrack(control: Locator, checked: boolean) {
   })).toBe(true);
 }
 
-test('manages custom skills and enables distinct plugin sets per conversation', async () => {
+test('manages native skills and MCP only in the chosen project and engine',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'yi-native-manager-'));
+  const workspace=join(root,'workspace');
+  const source=join(root,'demo-skill');
+  mkdirSync(workspace);mkdirSync(source);
+  writeFileSync(join(source,'SKILL.md'),'---\nname: demo-skill\n---\ndemo');
+  const store=new Store(root);
+  store.mutate(state=>{
+    state.settings.onboarded=true;
+    state.terminalProjects.push({id:'demo',name:'Demo',workspace});
+  });
+  store.close();
+  const env={...process.env,YISPACE_DATA_DIR:root} as Record<string,string>;
+  delete env.ELECTRON_RUN_AS_NODE;
+  const app=await launchTestElectron({args:[resolve('.')],env});
+  try{
+    await app.evaluate(({dialog},folder)=>{
+      dialog.showOpenDialog=async()=>({canceled:false,filePaths:[folder]});
+      dialog.showMessageBox=async()=>({response:1,checkboxChecked:false});
+    },source);
+    const page=await app.firstWindow();
+    await page.getByRole('button',{name:'插件',exact:true}).click();
+    await page.getByRole('button',{name:'Skills',exact:true}).click();
+    await page.getByLabel('安装范围').selectOption('demo');
+    await page.getByRole('button',{name:'导入技能',exact:true}).click();
+    await expect(page.locator('.native-entry strong')).toHaveText('demo-skill');
+    await page.locator('.native-entry').first().click();
+    const skillDetail = page.getByRole('dialog', { name: /demo-skill/ });
+    await expect(skillDetail).toContainText('demo');
+    await skillDetail.getByRole('button', { name: '编辑技能' }).click();
+    await skillDetail.getByLabel('技能说明（SKILL.md）').fill('---\nname: demo-skill\n---\nedited-demo');
+    await skillDetail.getByRole('button', { name: '保存修改' }).click();
+    await expect.poll(()=>readFileSync(join(workspace,'.agents/skills/demo-skill/SKILL.md'),'utf8')).toContain('edited-demo');
+    await skillDetail.getByLabel('复制 demo-skill 到').selectOption('claudeCode');
+    await expect.poll(()=>readFileSync(join(workspace,'.claude/skills/demo-skill/SKILL.md'),'utf8')).toContain('edited-demo');
+    await page.keyboard.press('Escape');
+    await page.getByRole('button',{name:'MCP',exact:true}).click();
+    await expect(page.getByLabel('安装范围')).toHaveValue('demo');
+    await page.getByRole('article', { name: 'GitHub MCP' }).click();
+    const ghDetail = page.getByRole('dialog', { name: /GitHub MCP/ });
+    await expect(ghDetail).toContainText('内置只读');
+    await expect(ghDetail.getByRole('button', { name: /编辑/ })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await page.getByRole('button',{name:'添加 MCP'}).click();
+    await page.getByLabel('MCP JSON').fill(JSON.stringify({mcpServers:{fixture:{command:'fixture-command'}}}));
+    await page.getByRole('button',{name:'保存配置'}).click();
+    await expect(page.locator('.native-entry strong')).toHaveText('fixture');
+    await page.locator('.native-entry').first().click();
+    const mcpDetail = page.getByRole('dialog', { name: /fixture/ });
+    await expect(mcpDetail).toContainText('fixture-command');
+    await mcpDetail.getByRole('button', { name: '编辑配置' }).click();
+    await mcpDetail.getByLabel('MCP JSON').fill(JSON.stringify({mcpServers:{fixture:{command:'fixture-updated'}}}));
+    await mcpDetail.getByRole('button', { name: '保存配置' }).click();
+    await expect.poll(()=>readFileSync(join(workspace,'.codex/config.toml'),'utf8')).toContain('fixture-updated');
+    await mcpDetail.getByRole('button',{name:'移除'}).click();
+    await expect(page.locator('.native-empty')).toBeVisible();
+    expect(readFileSync(join(workspace,'.codex/config.toml'),'utf8')).not.toContain('fixture');
+  }finally{await app.close();}
+});
+
+test('hides legacy custom skills, aligns search inputs and keeps dollar selections scoped to the current chat', async () => {
   const root = mkdtempSync(join(tmpdir(), 'yi-plugins-ui-')),
+    home = join(root, 'home'),
     source = join(root, 'imported');
+  mkdirSync(home);
   mkdirSync(source);
-  writeFileSync(join(source, 'SKILL.md'), '---\nname: 导入的技能\n---\n测试');
+  writeFileSync(join(source, 'SKILL.md'), '---\nname: 导入的技能\ndescription: 测试技能说明\n---\n测试');
   const store = new Store(root);
   store.mutate((s) => {
     s.settings.onboarded = true;
@@ -39,6 +102,7 @@ test('manages custom skills and enables distinct plugin sets per conversation', 
         id,
         name: id,
         kind: 'group',
+        replyMode: 'mentions',
         avatar: '',
         members: [],
         leaderId: '',
@@ -48,13 +112,23 @@ test('manages custom skills and enables distinct plugin sets per conversation', 
       });
   });
   store.close();
-  const env = { ...process.env, YISPACE_DATA_DIR: root } as Record<string, string>;
+  const env = {
+    ...process.env,
+    YISPACE_DATA_DIR: root,
+    HOME: home,
+    USERPROFILE: home,
+    CODEX_HOME: join(home, '.codex'),
+  } as Record<string, string>;
   delete env.ELECTRON_RUN_AS_NODE;
   const app = await launchTestElectron({ args: [resolve('.')], env });
   try {
     const page = await app.firstWindow();
+    const setProvider = (apiKey: string) => page.evaluate((key) => window.yispace.call('provider.save', {
+      name: 'test', baseUrl: 'http://127.0.0.1:12345/v1', apiKey: key, models: ['test'], defaultModel: 'test',
+    }), apiKey);
     const nav = page.getByRole('button', { name: '插件', exact: true });
     await nav.click();
+    await setProvider('fixture-first');
     await expect(page.getByText('YiSpace 官方内置插件')).toHaveCount(3);
     expect(
       await page
@@ -64,72 +138,103 @@ test('manages custom skills and enables distinct plugin sets per conversation', 
     await expect(page.getByRole('switch', { name: '开启QQ 邮箱' })).not.toBeChecked();
     await expectSwitchTrack(page.getByRole('switch', { name: '开启QQ 邮箱' }), false);
     await expect(page.getByRole('checkbox', { name: /启动 YiSpace/ })).not.toBeChecked();
-    await page.getByRole('button', { name: '新增插件' }).click();
-    await page.getByLabel('插件名称').fill('自定义甲');
-    await page.getByLabel('技能说明（SKILL.md）').fill('自定义内容');
-    await page.getByRole('button', { name: '保存插件' }).click();
+
+    const checkSearchAligned = async () => {
+      const diff = await page.locator('.native-search').evaluate((el) => {
+        const icon = el.querySelector('svg')!.getBoundingClientRect();
+        const input = el.querySelector('input')!.getBoundingClientRect();
+        const inputMarginTop = parseFloat(getComputedStyle(el.querySelector('input')!).marginTop);
+        return {
+          centerDelta: Math.abs(icon.y + icon.height / 2 - (input.y + input.height / 2)),
+          inputMarginTop,
+        };
+      });
+      expect(diff.inputMarginTop).toBe(0);
+      expect(diff.centerDelta).toBeLessThanOrEqual(1.5);
+    };
+
+    await page.getByRole('button', { name: 'Skills', exact: true }).click();
+    await expect(page.locator('.legacy-skills')).toHaveCount(0);
+    await expect(page.getByText('旧版自定义技能')).toHaveCount(0);
+    await checkSearchAligned();
+
     await app.evaluate(({ dialog }, path) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
     }, source);
-    await page.getByRole('button', { name: '导入技能文件夹' }).click();
-    await page.getByRole('switch', { name: '开启导入的技能' }).click();
-    await expect(page.getByRole('switch', { name: '开启导入的技能' })).toBeChecked();
-    await page.getByRole('switch', { name: '开启自定义甲' }).click();
-    await expectSwitchTrack(page.getByRole('switch', { name: '开启自定义甲' }), true);
-    const skillOrder = await page.locator('.plugin-card:has([role="switch"][aria-checked="true"]) h2').allTextContents();
+    await page.getByRole('button', { name: '导入技能', exact: true }).click();
+    await expect(page.getByRole('article', { name: '导入的技能' })).toBeVisible();
+
+    await page.getByRole('button', { name: 'MCP', exact: true }).click();
+    await checkSearchAligned();
+
     const chat = async (id: string) => {
       await page.getByRole('button', { name: '聊天', exact: true }).click();
       await page.locator('[data-conversation-id="' + id + '"] .conversation-open').click();
-      await page.getByRole('button', { name: '会话插件' }).click();
     };
     await chat('one');
-    expect(
-      await page.getByRole('button', { name: '会话插件' }).evaluate((el) => {
-        const publish = document.querySelector('.publish-task-toggle')!;
-        return (
-          el.getBoundingClientRect().right <= publish.getBoundingClientRect().left &&
-          getComputedStyle(el).fontSize === getComputedStyle(publish).fontSize
-        );
-      }),
-    ).toBe(true);
-    const first = page.getByRole('switch', { name: '自定义甲', exact: true });
-    const second = page.getByRole('switch', { name: '导入的技能', exact: true });
-    const names = page.locator('.chat-plugin-menu .plugin-name');
-    await expect(names).toHaveText(skillOrder);
-    await expectSwitchTrack(first, false);
-    await second.click();
-    await expect(second).toBeChecked();
-    await expect(names).toHaveText(skillOrder);
-    await first.focus();
-    await first.press('Space');
-    await expectSwitchTrack(first, true);
-    await expect(first.locator('.plugin-logo')).toHaveCount(1);
-    await first.click();
-    await expect(first).not.toBeChecked();
-    await expect(second).toBeChecked();
+    await expect(page.getByRole('button', { name: '会话插件', exact: true })).toHaveCount(0);
+    const controls = page.locator('.composer-tools .row > .icon-button');
+    expect(await controls.evaluateAll(buttons => buttons.slice(0, 3).map(button => button.getAttribute('aria-label'))))
+      .toEqual(['添加图片或文件', '@成员', '选择会话插件']);
+    const icons = await controls.evaluateAll(buttons => buttons.slice(0, 3).map(button => {
+      const rect = button.querySelector('svg')!.getBoundingClientRect();
+      return [rect.width, rect.height, rect.y + rect.height / 2];
+    }));
+    expect(icons[2]).toEqual(icons[0]);
+    expect(icons[2]).toEqual(icons[1]);
+    await page.getByRole('button', { name: '选择会话插件' }).click();
+    await page.locator('.cap-picker').getByRole('button', { name: '扩展' }).click();
+    const logos = page.locator('.cap-picker img.plugin-logo');
+    await expect(logos).toHaveCount(3);
+    expect(await logos.evaluateAll(images => images.every(image => (image as HTMLImageElement).naturalWidth > 0))).toBe(true);
     await page.keyboard.press('Escape');
-    await expect(page.getByRole('button', { name: /^选择模型，/ })).toBeVisible();
+    const input = page.getByLabel('消息输入', { exact: true });
+    await input.fill('$导入的技能');
+    await expect(page.getByRole('option', { name: /导入的技能/ })).toBeVisible();
+    await input.press('Enter');
+    await expect(page.locator('.cap-chips')).toContainText('导入的技能');
+    await expect(input).toHaveValue('');
+    const send = async (text: string) => {
+      await input.fill(text);
+      await input.press('Enter');
+      await expect(input).toHaveValue('');
+      return page.evaluate(async (text) => {
+        const state = await window.yispace.call<Snapshot>('snapshot');
+        return state.messages.find((message) => message.text === text)?.capabilityNames;
+      }, text);
+    };
+    expect(await send('第一轮')).toEqual(['导入的技能']);
+    await expect(page.locator('.cap-chips')).toContainText('导入的技能');
+    expect(await send('第二轮')).toEqual(['导入的技能']);
     await chat('two');
-    await expect(first).not.toBeChecked();
-    await expect(second).not.toBeChecked();
-    await first.click();
-    await expect(first).toBeChecked();
-    await page.keyboard.press('Escape');
-    await nav.click();
-    await page.getByRole('switch', { name: '开启自定义甲' }).click();
-    await expect(page.getByRole('switch', { name: '开启自定义甲' })).not.toBeChecked();
+    await expect(page.locator('.cap-chips')).toHaveCount(0);
     await chat('one');
-    await expect(first).toHaveCount(0);
-    await expect(second).toBeChecked();
-    await page.keyboard.press('Escape');
-    await nav.click();
-    const imported = page.getByRole('article', { name: '导入的技能' });
-    await imported.getByRole('button', { name: '编辑' }).click();
-    await page.getByLabel('插件名称').fill('已编辑');
-    await page.getByRole('button', { name: '保存插件' }).click();
-    await page.getByRole('article', { name: '已编辑' }).getByRole('button', { name: '删除' }).click();
-    await page.getByRole('button', { name: '确认删除' }).click();
-    await expect(page.getByRole('article', { name: '已编辑' })).toHaveCount(0);
+    await expect(page.locator('.cap-chips')).toContainText('导入的技能');
+    await page.reload();
+    await chat('one');
+    await expect(page.locator('.cap-chips')).toContainText('导入的技能');
+    await page.locator('.cap-chips button').click();
+    await page.reload();
+    await chat('one');
+    await expect(page.locator('.cap-chips')).toHaveCount(0);
+    expect(await send('手动移除后')).toBeUndefined();
+    await input.fill('$导入的技能');
+    await page.getByRole('option', { name: /导入的技能/ }).click();
+    await expect(page.locator('.cap-chips')).toContainText('导入的技能');
+    await setProvider('fixture-second');
+    await expect(page.locator('.cap-chips')).toHaveCount(0);
+    await input.fill('$导入的技能');
+    await page.getByRole('option', { name: /导入的技能/ }).click();
+    await expect(page.locator('.cap-chips')).toContainText('导入的技能');
+    await chat('two');
+    await page.evaluate(async () => {
+      const catalog = await window.yispace.call<{ name: string; id: string; engine: string }[]>('capability.list', { conversationId: 'one' });
+      const { id, engine } = catalog.find((item) => item.name === '导入的技能')!;
+      await window.yispace.call('capability.toggle', { id, engine, kind: 'skill', enabled: false });
+    });
+    await chat('one');
+    await expect(page.locator('.cap-chips')).toHaveCount(0);
+    expect(await send('技能失效后')).toBeUndefined();
   } finally {
     await app.close();
   }

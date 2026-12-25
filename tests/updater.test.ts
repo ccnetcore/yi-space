@@ -52,6 +52,69 @@ beforeEach(() => {
 });
 
 describe('official release updates', () => {
+  it('checks on startup and hourly, snoozes once and remembers ignored versions after reopening', async () => {
+    vi.useFakeTimers();
+    const hour = 3600000;
+    const root = mkdtempSync(join(tmpdir(), 'yispace-update-reminders-'));
+    let store = new Store(root);
+    const updater = new Updater('github', version => !!store.state.settings.ignoredUpdateVersions?.includes(version));
+    const service = Object.assign(Object.create(Service.prototype), { store, updater });
+    try {
+      updater.startPolling();
+      updater.startPolling();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(updater.state.reminder).toBe(true);
+      await service.call('update.later', release.version);
+      await vi.advanceTimersByTimeAsync(hour - 1);
+      expect(updater.state.reminder).toBe(false);
+      expect(autoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(updater.state.reminder).toBe(true);
+      await service.call('update.ignore', release.version);
+      store.close();
+      store = new Store(root);
+      await vi.advanceTimersByTimeAsync(hour);
+      expect(updater.state).toMatchObject({ status: 'available', version: release.version });
+      expect(updater.state.reminder).toBeFalsy();
+      autoUpdater.emit('update-downloaded', release);
+      await vi.advanceTimersByTimeAsync(hour);
+      expect(updater.state.status).toBe('downloaded');
+      expect(updater.state.reminder).toBeFalsy();
+      vi.mocked(autoUpdater.checkForUpdates).mockImplementationOnce(async () => {
+        autoUpdater.emit('update-available', { ...release, version: '0.3.0' });
+        return null;
+      });
+      await vi.advanceTimersByTimeAsync(hour);
+      expect(updater.state).toMatchObject({ status: 'available', version: '0.3.0', reminder: true });
+      updater.stopPolling();
+      await vi.advanceTimersByTimeAsync(hour);
+      expect(autoUpdater.checkForUpdates).toHaveBeenCalledTimes(5);
+    } finally {
+      updater.stopPolling();
+      vi.useRealTimers();
+      store.close();
+    }
+  });
+  it('downloads and installs the offered version once, including concurrent clicks', async () => {
+    const updater = new Updater('github');
+    const service = Object.assign(Object.create(Service.prototype), {
+      store: { state: { settings: { signedOut: true } } }, updater,
+      git: {}, codexImport: {}, terminals: {}, scheduler: {},
+    });
+    let finish!: () => void;
+    vi.mocked(autoUpdater.downloadUpdate).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => { autoUpdater.emit('update-downloaded', release); resolve([]); };
+    }));
+    await updater.check();
+    expect(await service.call('update.now', 'old')).toBe(false);
+    const first = service.call('update.now', release.version);
+    const second = service.call('update.now', release.version);
+    expect(autoUpdater.downloadUpdate).toHaveBeenCalledTimes(1);
+    expect(autoUpdater.quitAndInstall).not.toHaveBeenCalled();
+    finish();
+    expect(await Promise.all([first, second])).toEqual([true, true]);
+    expect(autoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
+  });
   it('lets the user defer or stop running work and update, while waiting for active writes', async () => {
     const scheduler = { busy: true, stopAll: vi.fn(async () => {}), enable: vi.fn() };
     const updater = { state: { status: 'downloaded' }, install: vi.fn() };
@@ -109,7 +172,7 @@ describe('official release updates', () => {
       url: 'https://cnb.cool/yxai_chat/yi-space/-/releases/download/v0.2.0/',
       useMultipleRangeRequest: false,
     });
-    expect(autoUpdater.disableDifferentialDownload).toBe(true);
+    expect(autoUpdater.disableDifferentialDownload).toBe(false);
     expect(updater.state).toMatchObject({
       source: 'default',
       status: 'available',

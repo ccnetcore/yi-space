@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
-import { existsSync, realpathSync, statSync } from 'node:fs';
-import { join, isAbsolute } from 'node:path';
+import { accessSync, constants, existsSync, realpathSync, statSync } from 'node:fs';
+import { join, isAbsolute, resolve } from 'node:path';
+import { toolDirectories } from './npm-command';
 import { workEngines } from '../shared/work-engines';
 import type { ToolEnvironment } from '../shared/workbench';
 
@@ -55,10 +56,42 @@ export function directory(path: string) {
   return realpathSync(path);
 }
 export class LocalTools {
+  constructor(private readonly bundledCodex?: string) {}
   private detected?: ToolEnvironment;
+  private detecting?: Promise<ToolEnvironment>;
   private environment = { ...process.env };
   async inspect(refresh = false): Promise<ToolEnvironment> {
+    if (this.detecting) return this.detecting;
     if (this.detected && !refresh) return this.detected;
+    this.detecting = this.detect().finally(() => { this.detecting = undefined; });
+    return this.detecting;
+  }
+  private async detect(): Promise<ToolEnvironment> {
+    if (process.platform === 'linux') {
+      const directories = toolDirectories();
+      const find = (name: string) => {
+        for (const dir of directories) {
+          const path = join(dir, name);
+          try {
+            accessSync(path, constants.X_OK);
+            if (statSync(path).isFile()) return path;
+          } catch {}
+        }
+        return '';
+      };
+      const engines = Object.fromEntries(Object.values(workEngines).flatMap(tool =>
+        [[tool.cliPath, find(tool.command)], [tool.adapterPath, find(tool.adapter)]]));
+      const packaged = resolve(__dirname, '../../codex-acp/index.mjs');
+      const adapter = this.bundledCodex && existsSync(packaged) ? packaged : engines.adapter ||
+        (this.bundledCodex ? require.resolve('@agentclientprotocol/codex-acp') : '');
+      this.environment = { ...process.env };
+      this.detected = {
+        ...engines, windows: false, powershell: '', posixShell: find('bash') || find('sh'),
+        codex: this.bundledCodex || engines.codex, adapter,
+        node: find('node') || process.execPath, npm: find('npm'), git: find('git'),
+      };
+      return this.detected;
+    }
     if (process.platform !== 'win32') return { windows: false, powershell: '', codex: '', npm: '', git: '' };
     const script = `
       $paths = @($env:Path, [Environment]::GetEnvironmentVariable('Path','User'), [Environment]::GetEnvironmentVariable('Path','Machine'), (Join-Path $env:APPDATA 'npm'), $env:npm_config_prefix, (Join-Path $env:LOCALAPPDATA 'agy\\bin'));

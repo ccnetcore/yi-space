@@ -11,6 +11,36 @@ export interface Plugin {
   detail?: string;
   revision: number;
   mailSettings?: MailSettings;
+  gitlabSettings?: GitLabSettings;
+}
+
+export interface GitLabSettings {
+  url: string;
+  project: string;
+  target: string;
+  access: 'read' | 'write' | 'merge';
+  automation: 'off' | 'commit' | 'mr' | 'merge';
+  allowHttp: boolean;
+}
+
+export const defaultGitLabSettings: GitLabSettings = {
+  url: '',
+  project: '',
+  target: '',
+  access: 'read',
+  automation: 'off',
+  allowHttp: false,
+};
+
+export function isBuiltinMcp(id: string) {
+  return id === 'github-mcp' || id === 'gitlab-mcp';
+}
+
+export function gitlabAccessLabel(settings?: GitLabSettings) {
+  if (settings?.automation === 'merge') return '允许自动合并';
+  if (settings?.access === 'merge') return '允许合并';
+  if (settings?.access === 'write') return '允许写入';
+  return '只读';
 }
 
 export const defaultMailSettings = {
@@ -29,6 +59,8 @@ export function builtinPlugins(): Plugin[] {
     ['qq-mail', 'QQ 邮箱'],
     ['tmeet', '腾讯会议'],
     ['tencent-docs', '腾讯文档'],
+    ['github-mcp', 'GitHub MCP'],
+    ['gitlab-mcp', 'GitLab MCP'],
   ].map(([id, name]) => ({
     id,
     name,

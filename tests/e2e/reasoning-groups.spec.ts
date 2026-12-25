@@ -4,6 +4,8 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Store, addMessage } from '../../src/main/store';
+import { chatTimestamp } from '../../src/shared/chat-turns';
+import type { Snapshot } from '../../src/shared/types';
 
 test('groups adjacent reasoning rows and toggles them with command output', async () => {
   const root = mkdtempSync(join(tmpdir(), 'yispace-reasoning-groups-'));
@@ -45,6 +47,7 @@ test('groups adjacent reasoning rows and toggles them with command output', asyn
       attachments: [],
       mentions: [],
     });
+    message.createdAt = new Date(2026, 10, 26, 14, 23, 51).getTime();
     for (const [id, kind, runId, seq] of [
       ['第一条', 'reasoning', 'one', 0],
       ['第二条', 'reasoning', 'one', 0],
@@ -86,9 +89,33 @@ test('groups adjacent reasoning rows and toggles them with command output', asyn
     await expect(groups).toHaveCount(0);
     await expect(page.locator('.latest-tool-summary')).toHaveCount(1);
     await expect(page.locator('.bubble').filter({ hasText: '继续' })).toBeVisible();
+    const bubble = page.locator('.bubble').filter({ hasText: '继续' });
+    await bubble.hover();
+    const tooltip = page.locator('.desktop-title-tooltip');
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toHaveText(chatTimestamp(new Date(2026, 10, 26, 14, 23, 51).getTime()));
+    await expect(page.locator('.latest-tool-summary')).toHaveAttribute('title', chatTimestamp(1) + ' · 查看本次执行过程');
     await fold.click();
     await expect(groups).toHaveCount(4);
     await expect(page.locator('.chat-tool')).toHaveCount(1);
+    await page.getByRole('button', { name: '成员与会话详情' }).click();
+    const mode = page.getByLabel('自动接力上限', { exact: true });
+    const limit = () => page.evaluate(async () =>
+      (await window.yispace.call<Snapshot>('snapshot')).conversations.find(c => c.id === 'group')!.autoRelayLimit);
+    await expect(mode).toHaveValue('default');
+    await mode.selectOption('custom');
+    const count = page.getByRole('spinbutton', { name: /每条用户消息的接力次数/ });
+    await count.fill('3');
+    await count.press('Enter');
+    await expect.poll(limit).toBe(3);
+    await mode.selectOption('unlimited');
+    await expect.poll(limit).toBeNull();
+    await page.reload();
+    await page.locator('[data-conversation-id="group"]').click();
+    await page.getByRole('button', { name: '成员与会话详情' }).click();
+    await expect(mode).toHaveValue('unlimited');
+    await mode.selectOption('default');
+    await expect.poll(limit).toBeUndefined();
   } finally {
     await app.close();
   }

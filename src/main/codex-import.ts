@@ -1,10 +1,9 @@
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
-import { homedir } from 'node:os';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Store, id, queueId, systemMessage } from './store';
-import { CodexRuntime, yispaceDynamicTools } from './runtime/codex-runtime';
+import { CodexRuntime } from './runtime/codex-runtime';
 import { toolInfo, fileChangeDetail } from './runtime/tool-info';
 import type { Thread } from './runtime/protocol/v2/Thread';
 import type { Turn } from './runtime/protocol/v2/Turn';
@@ -16,6 +15,7 @@ import type { CodexSessionList, CodexSessionPreview, CodexSessionSummary } from 
 import { DEFAULT_REASONING_EFFORT } from '../shared/reasoning';
 import { userProfile } from '../shared/profile';
 import { BUILTIN_DEFAULT_MODEL } from '../shared/provider';
+import { codexHomeFromEnvironment } from './terminal-config';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_FILE = 128 * 1024 * 1024;
@@ -23,11 +23,7 @@ const MAX_TOTAL = 256 * 1024 * 1024;
 type Entry = CodexSessionSummary & { path: string; meta: Record<string, any> };
 type Prepared = { runtime: CodexRuntime; thread: Thread; turns: Turn[]; home: string };
 
-export function codexSourceHome(environment: NodeJS.ProcessEnv) {
-  const value = Object.entries(environment).find(([k]) => k.toUpperCase() === 'CODEX_HOME')?.[1];
-  if (value && !isAbsolute(value)) throw new Error('CODEX_HOME 必须是绝对路径');
-  return resolve(value || join(homedir(), '.codex'));
-}
+export const codexSourceHome = codexHomeFromEnvironment;
 const inside = (root: string, path: string) => {
   const rel = relative(root, path);
   return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..\\') && !rel.startsWith('../');
@@ -344,7 +340,8 @@ export class CodexImport {
         await copy(parent, false, depth + 1);
       }
       if (selected) {
-        first.payload.dynamic_tools = yispaceDynamicTools;
+        // The source host's live tools cannot run here. Chat attaches its own MCP tools on resume.
+        first.payload.dynamic_tools = [];
         bytes = Buffer.concat([Buffer.from(JSON.stringify(first) + '\n'), bytes.subarray(split + 1)]);
       }
       // Keep ancestor bytes exactly intact: paginated history contains byte-offset references.

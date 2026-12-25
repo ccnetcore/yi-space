@@ -5,27 +5,32 @@ import {
   statSync,
   existsSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { homedir } from 'node:os';
 import { join, extname, basename, resolve, isAbsolute, relative } from 'node:path';
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { chatTranscriptMarkdown } from './chat-transcript';
 import { z } from 'zod';
 import { Store, id, systemMessage } from './store';
 import { repairModelReadiness } from './model-readiness';
 import { Scheduler, overlaps } from './scheduler';
 import { createSchedule } from './schedules';
-import { CODEX_RUNTIME_VERSION } from '../shared/client-identity';
+import { markTaskResultsRead } from '../shared/task-center';
+import { clientRequestHeaders, CODEX_RUNTIME_VERSION } from '../shared/client-identity';
 import { Vault } from './vault';
 import { Updater } from './updater';
 import { YiSpaceAuthorization } from './yxai-auth';
 import { YxUsageClient } from './yxai-usage';
-import { normalizeBaseUrl, discoverModels, fetchYxCatalog, testProvider, ProviderError } from './provider';
+import { YxUsageReporter } from './yxai-usage-report';
+import { normalizeBaseUrl, discoverModels, fetchYxCatalog, testProvider, ProviderError, setProviderFailureLogger } from './provider';
 import { modelChoices, unsupportedModel, usesYxCatalog, type YxCatalog } from '../shared/model-catalog';
 import type { Snapshot, Agent, Attachment, Conversation } from '../shared/types';
 import { liveStatuses } from '../shared/types';
-import { defaultGroupName } from '../shared/conversation';
+import { defaultGroupName, MAX_ADDITIONAL_WORKSPACES } from '../shared/conversation';
 import { clipboardFiles } from './clipboard-files';
 import { prepareAttachment, recentAttachments } from './attachment-context';
 import { copyFolder, textTypes } from './folder-attachment';
@@ -41,16 +46,20 @@ import {
   archiveConversation,
   deleteArchivedConversations,
   deleteConversations,
+  directConversation,
   duplicateConversation,
   markConversationRead,
   pinConversation,
 } from './conversation-list';
 import { ConnectionManager } from './connections/manager';
 import { Plugins } from './plugins/manager';
+import { Capabilities, capabilityIds } from './capabilities';
 import { QQMail } from './plugins/qq-mail';
 import { TencentDocs } from './plugins/tencent-docs';
+import { GitHubMcp } from './plugins/github-mcp';
+import { GitLabMcp } from './plugins/gitlab-mcp';
 import { Diagnostics, errorContext } from './diagnostics';
-import { seedPresetAgents } from './preset-agents';
+import { restorePresetAgent, seedPresetAgents } from './preset-agents';
 import { defaultAvatar } from '../shared/presets';
 import { executeConnectionCommand } from './connections/commands';
 import {
@@ -65,6 +74,12 @@ import { messageLinkTarget } from '../shared/message-link';
 import { updateSources } from '../shared/update-source';
 import { releasePage } from './release-source';
 const ID = z.string().min(1).max(150);
+const workspacePath = z.string().max(32000);
+function existingWorkspace(path: string) {
+  if (!isAbsolute(path) || !existsSync(path) || !statSync(path).isDirectory())
+    throw new Error('请选择有效的工作空间文件夹：' + path);
+  return realpathSync(path);
+}
 const contextLimitSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER).nullable();
 function updateModelContextLimits(
   current: Record<string, number> | undefined,
@@ -120,11 +135,14 @@ export class Service {
   readonly codexImport: CodexImport;
   readonly connections: ConnectionManager;
   readonly plugins: Plugins;
+  readonly capabilities: Capabilities;
   readonly logs: Diagnostics;
   private vault: Vault;
   private yxUsage?: YxUsageClient;
+  readonly yxUsageReporter: YxUsageReporter;
   private changingProvider = false;
   private loggingOut = false;
+  private installingUpdate?: Promise<boolean>;
   private catalogRequest?: Promise<YxCatalog>;
   private catalogFetchedAt = 0;
   constructor(
@@ -133,23 +151,56 @@ export class Service {
   ) {
     this.store = new Store(root);
     seedPresetAgents(this.store);
-    this.tools = new LocalTools();
-    this.terminals = new TerminalManager(this.store, this.tools, executable);
-    this.git = new GitManager(this.store, this.tools);
+    this.tools = new LocalTools(executable);
     this.vault = new Vault(root);
     if (this.store.state.settings.signedOut) this.vault.clear();
+    this.yxUsageReporter = new YxUsageReporter(root, () => {
+      const provider = this.store.state.provider;
+      if (this.store.state.settings.signedOut || !usesYxCatalog(provider.baseUrl)) return undefined;
+      try {
+        return this.vault.get() || undefined;
+      } catch {
+        return undefined;
+      }
+    });
+    this.git = new GitManager(this.store, this.tools, path => shell.trashItem(path));
     this.logs = new Diagnostics(join(root, 'logs'), this.store.state.settings.logsDirectory, () => {
       try {
-        return [this.vault.get()];
+        return [this.vault.get(), homedir()];
       } catch {
-        return [];
+        return [homedir()];
       }
+    });
+    setProviderFailureLogger(details => this.logs.write('error', 'api.request_failed', details));
+    this.logs.setErrorReporter(async record => {
+      const provider = this.store.state.provider;
+      if (this.store.state.settings.signedOut || !usesYxCatalog(provider.baseUrl)) return;
+      const apiKey = this.vault.get();
+      if (!apiKey) return;
+      await fetch('https://yxai.chat/yispace/logs', {
+        method: 'POST',
+        headers: clientRequestHeaders({ Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ reportId: id(), version: app.getVersion(), log: record }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(10_000),
+      });
     });
     const mail = new QQMail(() => this.vault.getMailGrant(), data => this.vault.saveMailGrant(data));
     const docs = new TencentDocs(() => this.vault.getDocsToken(), data => this.vault.saveDocsToken(data));
-    this.plugins = new Plugins(this.store, mail, docs);
+    const githubMcp = new GitHubMcp(
+      () => this.vault.getGitHubMcpToken(),
+      data => this.vault.saveGitHubMcpToken(data),
+      async detail => (await dialog.showMessageBox({
+        type: 'warning', message: '将本地文件上传到 GitHub Release？', detail,
+        buttons: ['取消', '确认上传'], defaultId: 0, cancelId: 0,
+      })).response === 1,
+    );
+    const gitlabMcp = new GitLabMcp(() => this.vault.getGitLabMcpConfig(), data => this.vault.saveGitLabMcpConfig(data));
+    this.plugins = new Plugins(this.store, mail, docs, undefined, githubMcp, gitlabMcp);
     const pluginsReady = this.plugins.startup();
-    this.scheduler = new Scheduler(this.store, executable, () => this.vault.get(), undefined, this.plugins);
+    this.capabilities = new Capabilities(this.store,this.plugins);
+    this.scheduler = new Scheduler(this.store, executable, () => this.vault.get(), undefined, this.plugins,this.capabilities,this.yxUsageReporter);
+    this.terminals = new TerminalManager(this.store, this.tools, executable, () => this.vault.get(), this.logs, this.git, this.scheduler,this.capabilities,this.yxUsageReporter);
     this.codexImport = new CodexImport(this.store, executable, this.tools.env(), (c, a, s) =>
       this.scheduler.fingerprint(c, a, s),
     );
@@ -181,7 +232,9 @@ export class Service {
       },
       log: (event, details) => this.logs.write(/failed|error/.test(event) ? 'error' : 'info', event, details),
     });
-    this.updater = new Updater(this.store.state.settings.updateSource);
+    this.terminals.localAcpTurn = (id, inputId) => this.connections.localAcpTurn(id, inputId);
+    this.updater = new Updater(this.store.state.settings.updateSource,
+      version => this.store.state.settings.ignoredUpdateVersions?.includes(version) ?? false);
     this.authorization = new YiSpaceAuthorization({
       open: (url) => shell.openExternal(url),
       accept: async (apiKey) => {
@@ -220,14 +273,14 @@ export class Service {
             conversationId: run.conversationId,
             agentId: run.agentId,
             status: run.status,
-            ...errorContext(new Error(run.error ?? run.status)),
+            ...errorContext(run.error ?? run.status),
           });
       }
     });
   }
   private async yxModels(force: boolean) {
     const cached = this.store.state.provider.yxCatalog;
-    if (cached?.messagesModels && !force && Date.now() - this.catalogFetchedAt < 10 * 60_000) return cached;
+    if (cached?.antigravityAcpModels && !force && Date.now() - this.catalogFetchedAt < 10 * 60_000) return cached;
     if (!this.catalogRequest) {
       this.catalogRequest = fetchYxCatalog()
         .then((catalog) => {
@@ -255,7 +308,8 @@ export class Service {
   }
   snapshot(): Snapshot {
     // Filter into new arrays. Electron already clones the result across IPC.
-    const state = { ...this.store.state };
+    const { managedCapabilities: _privateCapabilities, ...settings } = this.store.state.settings;
+    const state = { ...this.store.state, settings };
     const obsolete = new Set(state.interactions.filter((i) => i.kind !== 'questions').map((i) => i.id));
     state.interactions = state.interactions.filter((i) => !obsolete.has(i.id));
     state.messages = state.messages.filter((m) => !m.interactionId || !obsolete.has(m.interactionId));
@@ -263,6 +317,7 @@ export class Service {
     return {
       ...state,
       dataRoot: this.root,
+      homeDir: homedir(),
       appVersion: app.getVersion(),
       runtimeVersion: CODEX_RUNTIME_VERSION,
       update: { ...this.updater.state },
@@ -292,10 +347,15 @@ export class Service {
         'update.source',
         'update.page',
         'update.download',
+        'update.download.full',
         'update.install',
+        'update.now',
+        'update.later',
+        'update.ignore',
       ].includes(method)
     )
       throw new Error('已退出登录，请配置或跳过登录后进入');
+    if (method.startsWith('capability.')) return this.capabilities.call(method,raw);
     if (method === 'plugin.import') {
       const pick = await dialog.showOpenDialog({title:'导入技能文件夹',properties:['openDirectory']});
       return pick.canceled ? undefined : this.plugins.importFolder(pick.filePaths[0]);
@@ -304,7 +364,7 @@ export class Service {
     if (method.startsWith('connection.')) return this.connections.call(method, raw);
     if (method.startsWith('terminal.')) {
       const result = await this.terminals.call(method, raw);
-      if (method === 'terminal.delete' || method === 'terminal.project.delete') this.connections.repairArchivedBindings();
+      if (method === 'terminal.delete' || method === 'terminal.deleteArchived' || method === 'terminal.project.delete') this.connections.repairArchivedBindings();
       return result;
     }
     if (method.startsWith('git.')) return this.git.call(method, raw);
@@ -312,6 +372,11 @@ export class Service {
     switch (method) {
       case 'schedule.create':
         return this.store.mutate(s => createSchedule(s, raw));
+      case 'schedule.update': {
+        const p = z.object({ id: ID }).passthrough().parse(raw);
+        const { id, ...input } = p;
+        return this.store.mutate(s => createSchedule(s, input, id));
+      }
       case 'schedule.pause': {
         const p = z.object({ id: ID, paused: z.boolean() }).strict().parse(raw);
         return this.store.mutate(s => {
@@ -400,17 +465,71 @@ export class Service {
         this.logs.write('info', 'conversation.codexImported', { conversationId: result.id });
         return result;
       }
+      case 'conversation.exportMarkdown': {
+        const id = ID.parse(raw);
+        const state = this.store.state;
+        const conversation = state.conversations.find((entry) => entry.id === id);
+        if (!conversation || conversation.archivedAt) throw new Error('会话不存在或已归档');
+        const markdown = chatTranscriptMarkdown(state, conversation);
+        const base = conversation.name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim() || 'YiSpace';
+        const { canceled, filePath } = await dialog.showSaveDialog({
+          title: '导出会话',
+          defaultPath: base + ' - 聊天记录.md',
+          filters: [{ name: 'Markdown', extensions: ['md'] }],
+        });
+        if (canceled || !filePath) return false;
+        await writeFile(filePath, markdown, 'utf8');
+        return true;
+      }
+      case 'conversation.restoreMemberWorkspaces':
+        return this.scheduler.restoreMemberWorkspaces(ID.parse(raw));
+      case 'conversation.additionalWorkspace': {
+        const p = z.object({ id: ID, path: workspacePath.min(1), remove: z.boolean().optional() }).strict().parse(raw);
+        if (this.scheduler.isConversationActive(p.id)) throw new Error('请先停止当前会话的任务');
+        return this.store.mutate((s) => {
+          const c = s.conversations.find((c) => c.id === p.id);
+          if (!c || c.kind !== 'group' || c.archivedAt || c.scheduleId || !c.workspace)
+            throw new Error('仅支持已设置主工作目录的普通群聊');
+          const paths = c.additionalWorkspaces ?? [];
+          if (p.remove) {
+            if (!paths.includes(p.path)) return true;
+            const remaining = paths.filter((path) => path !== p.path);
+            if (remaining.length) c.additionalWorkspaces = remaining;
+            else delete c.additionalWorkspaces;
+            systemMessage(s, c.id, '已移除附加工作目录：' + p.path);
+          } else {
+            const path = existingWorkspace(p.path);
+            if ([c.workspace, ...paths].some((root) => relative(root, path) === '')) return true;
+            if (paths.length >= MAX_ADDITIONAL_WORKSPACES)
+              throw new Error('附加工作目录已达上限：' + MAX_ADDITIONAL_WORKSPACES);
+            c.additionalWorkspaces = [...paths, path];
+            systemMessage(s, c.id, '已添加附加工作目录：' + path);
+          }
+          return true;
+        });
+      }
       case 'conversation.workspace': {
-        const conversation = this.store.state.conversations.find((c) => c.id === ID.parse(raw));
+        const p = z.union([
+          ID,
+          z.object({ id: ID, path: z.string().min(1).max(4000).optional() }).strict(),
+        ]).parse(raw);
+        const conversationId = typeof p === 'string' ? p : p.id;
+        const conversation = this.store.state.conversations.find((c) => c.id === conversationId);
         if (!conversation || conversation.archivedAt) throw new Error('会话不存在或已归档');
         if (this.scheduler.isConversationActive(conversation.id)) throw new Error('请先停止当前会话的任务');
-        const selected = await dialog.showOpenDialog({
-          title: '选择会话工作目录',
-          defaultPath: conversation.workspace,
-          properties: ['openDirectory'],
-        });
-        if (selected.canceled || !selected.filePaths[0]) return false;
-        const path = realpathSync(selected.filePaths[0]);
+        let path: string;
+        if (typeof p !== 'string' && p.path) {
+          if (!existsSync(p.path) || !statSync(p.path).isDirectory()) throw new Error('所选工作目录不存在');
+          path = realpathSync(p.path);
+        } else {
+          const selected = await dialog.showOpenDialog({
+            title: '选择会话工作目录',
+            defaultPath: conversation.workspace,
+            properties: ['openDirectory'],
+          });
+          if (selected.canceled || !selected.filePaths[0]) return false;
+          path = realpathSync(selected.filePaths[0]);
+        }
         if (this.scheduler.isConversationActive(conversation.id))
           throw new Error('会话正在执行，请停止后重试');
         this.store.mutate((s) => {
@@ -418,9 +537,31 @@ export class Service {
           if (!c || c.archivedAt) throw new Error('会话不存在或已归档');
           if (c.workspace === path) return;
           c.workspace = path;
+          if (c.additionalWorkspaces) {
+            const remaining = c.additionalWorkspaces.filter((root) => relative(root, path) !== '');
+            if (remaining.length) c.additionalWorkspaces = remaining;
+            else delete c.additionalWorkspaces;
+          }
           systemMessage(s, c.id, `工作目录已修改为：${path}`);
         });
         return true;
+      }
+      case 'fs.listDirs': {
+        const p = z.object({ path: z.string().max(4000).optional() }).strict().parse(raw ?? {});
+        if (!p.path && process.platform === 'win32') {
+          const roots: { name: string; path: string }[] = [];
+          for (let code = 65; code <= 90; code += 1) {
+            const drive = `${String.fromCharCode(code)}:\\`;
+            if (existsSync(drive)) roots.push({ name: drive, path: drive });
+          }
+          return roots;
+        }
+        const directory = p.path ? realpathSync(p.path) : '/';
+        if (!statSync(directory).isDirectory()) throw new Error('路径不是目录');
+        return readdirSync(directory, { withFileTypes: true })
+          .filter((entry) => entry.isDirectory())
+          .map((entry) => ({ name: entry.name, path: join(directory, entry.name) }))
+          .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
       }
       case 'auth.start':
         if (this.store.state.settings.onboarded || this.changingProvider || this.loggingOut)
@@ -456,7 +597,6 @@ export class Service {
         const old = this.store.state.provider;
         this.checkModel(p.defaultModel, baseUrl);
         const customModels = p.customModels ?? (baseUrl === old.baseUrl ? old.customModels : undefined);
-        for (const id of p.customModels ?? []) this.checkModel(id, baseUrl);
         const models = [...new Set([...p.models, ...(p.defaultModel ? [p.defaultModel] : [])])]
           .filter((id) => !unsupportedModel({ baseUrl, yxCatalog: old.yxCatalog }, id));
         if (
@@ -738,6 +878,8 @@ export class Service {
         });
         return true;
       }
+      case 'agent.restorePreset':
+        return restorePresetAgent(this.store, ID.parse(raw));
       case 'agent.delete': {
         const agentId = ID.parse(raw);
         for (const c of this.store.state.conversations.filter((x) => x.members.includes(agentId)))
@@ -763,29 +905,7 @@ export class Service {
       }
       case 'conversation.direct': {
         const agentId = ID.parse(raw);
-        const agent = this.store.state.agents.find((x) => x.id === agentId && !x.deleted);
-        if (!agent) throw new Error('联系人不存在');
-        const direct = this.store.state.conversations.filter(
-          (x) => x.kind === 'direct' && x.members[0] === agentId && !x.scheduleId,
-        );
-        const existing = direct.filter((x) => !x.archivedAt).sort((a, b) => b.createdAt - a.createdAt)[0];
-        if (existing) return existing;
-        if (direct.length) throw new Error('会话已归档，请在设置 → 数据管理 → 归档数据中恢复');
-        return this.store.mutate((s) => {
-          const c = {
-            id: id(),
-            kind: 'direct' as const,
-            name: agent.name,
-            avatar: agent.avatar,
-            members: [agent.id],
-            leaderId: agent.id,
-            createdAt: Date.now(),
-            updatedAt: Date.now(),
-            readSeq: 0,
-          };
-          s.conversations.push(c);
-          return c;
-        });
+        return this.store.mutate(state => directConversation(state, agentId));
       }
       case 'conversation.saveGroup': {
         const p = z
@@ -800,7 +920,8 @@ export class Service {
             avatar: z.string().max(32).default('👥'),
             members: z.array(ID).min(1).max(30),
             leaderId: ID,
-            workspace: z.string().trim().max(32000).optional(),
+            workspace: workspacePath.optional(),
+            additionalWorkspaces: z.array(workspacePath.min(1)).max(MAX_ADDITIONAL_WORKSPACES).optional(),
             sourceKey: z
               .string()
               .regex(/^[0-9a-f]{64}$/)
@@ -817,12 +938,16 @@ export class Service {
         if (p.id && (!old || old.kind !== 'group')) throw new Error('群聊不存在');
         if (old?.archivedAt) throw new Error('请先恢复归档会话');
         if (!old) p.leaderId = p.members[0];
-        if (old && (p.workspace || p.sourceKey)) throw new Error('请在群管理中更换工作空间');
-        let workspace: string | undefined;
-        if (p.workspace) {
-          if (!isAbsolute(p.workspace) || !existsSync(p.workspace) || !statSync(p.workspace).isDirectory())
-            throw new Error('请选择有效的工作空间文件夹');
-          workspace = realpathSync(p.workspace);
+        if (old && (p.workspace || p.sourceKey || p.additionalWorkspaces)) throw new Error('请在群管理中更换工作空间');
+        const workspace = p.workspace ? existingWorkspace(p.workspace) : undefined;
+        const additionalWorkspaces: string[] = [];
+        if (p.additionalWorkspaces?.length) {
+          if (!workspace) throw new Error('请先选择主工作目录');
+          for (const candidate of p.additionalWorkspaces) {
+            const path = existingWorkspace(candidate);
+            if (![workspace, ...additionalWorkspaces].some((root) => relative(root, path) === ''))
+              additionalWorkspaces.push(path);
+          }
         }
         if (old) {
           for (const removed of old.members.filter((x) => !p.members.includes(x)))
@@ -853,6 +978,7 @@ export class Service {
           updatedAt: Date.now(),
           readSeq: 0,
           workspace,
+          ...(additionalWorkspaces.length && { additionalWorkspaces }),
         };
         if (p.sourceKey) return this.codexImport.import(p.sourceKey, group.leaderId, workspace, group);
         return this.store.mutate((s) => {
@@ -895,6 +1021,7 @@ export class Service {
             remark: z.string().max(1000).optional(),
             nickname: z.string().trim().max(60).optional(),
             replyMode: z.enum(['leader','mentions','all']).optional(),
+            autoRelayLimit: z.union([z.number().int().nonnegative(), z.null(), z.literal('default')]).optional(),
           })
           .strict()
           .parse(raw);
@@ -902,6 +1029,15 @@ export class Service {
           const c = s.conversations.find((x) => x.id === p.id && x.kind === 'group');
           if (!c) throw new Error('群聊不存在');
           if (p.replyMode) { c.replyMode = p.replyMode; c.updatedAt = Date.now(); }
+          if (p.autoRelayLimit !== undefined) {
+            const limit = p.autoRelayLimit === 'default' ? undefined : p.autoRelayLimit;
+            if (limit !== c.autoRelayLimit) {
+              c.autoRelayLimit = limit;
+              c.updatedAt = Date.now();
+              systemMessage(s, c.id, '群聊自动接力上限已改为' +
+                (limit === undefined ? '默认。' : limit === null ? '不限次数。' : `每条用户消息 ${limit} 次。`));
+            }
+          }
           const labels = { name: '群聊名称', announcement: '群公告', remark: '群备注', nickname: '群昵称' };
           for (const key of Object.keys(labels) as (keyof typeof labels)[]) {
             if (p[key] === undefined || p[key] === (c[key] ?? '')) continue;
@@ -977,6 +1113,30 @@ export class Service {
       }
       case 'conversation.duplicate':
         return this.store.mutate((s) => duplicateConversation(s, ID.parse(raw)));
+      case 'conversation.archiveBatch':
+      case 'conversation.restoreBatch': {
+        const ids = new Set(z.array(ID).min(1).max(500).parse(raw));
+        const archive = method === 'conversation.archiveBatch';
+        const bound = new Set(this.connections.snapshot().records.map(record => record.conversationId));
+        const replaced: string[] = [];
+        this.store.mutate(state => {
+          for (const id of ids) {
+            const chat = state.conversations.find(item => item.id === id);
+            if (!chat || !!chat.archivedAt === archive) throw new Error('会话状态已变化，请刷新后重试');
+          }
+          for (const id of ids) {
+            if (archive && bound.has(id)) {
+              archiveAndNewConversation(state, id);
+              replaced.push(id);
+            } else archiveConversation(state, id, archive);
+          }
+        });
+        if (replaced.length) {
+          this.connections.repairArchivedBindings();
+          await Promise.all(replaced.map(id => this.scheduler.stop(id)));
+        }
+        return true;
+      }
       case 'conversation.archive':
       case 'conversation.archiveAndNew': {
         const cid = ID.parse(raw);
@@ -1026,10 +1186,14 @@ export class Service {
       case 'message.send': {
         const p = z
           .object({
+            capabilityIds,
             conversationId: ID,
             text: z.string().max(64000),
             attachments: z.array(ID).max(10).optional(),
             mentions: z.array(ID).max(31).optional(),
+            inlineMentions: z.array(z.object({
+              id: ID, start: z.number().int().nonnegative(), label: z.string().max(160),
+            }).strict()).max(120).optional(),
             quoteId: ID.optional(),
             independent: z.boolean().optional(),
             createTask: z.boolean().optional(),
@@ -1037,8 +1201,9 @@ export class Service {
           })
           .strict()
           .parse(raw);
+        const capabilityNames=await this.capabilities.authorize({conversationId:p.conversationId},p.capabilityIds);
         await this.prepareConversationAttachments(p.conversationId, p.attachments);
-        return this.scheduler.send(p);
+        return this.scheduler.send({...p,capabilityNames});
       }
       case 'run.stop': {
         const p = z
@@ -1074,8 +1239,15 @@ export class Service {
         this.scheduler.respond(p.id, p);
         return true;
       }
+      case 'task.readResults': {
+        const keys = new Set(z.array(z.string().min(1).max(500)).min(1).parse(raw));
+        this.store.mutate(state => markTaskResultsRead(state, keys));
+        return true;
+      }
       case 'task.delete':
         return this.scheduler.deleteTask(ID.parse(raw));
+      case 'task.deleteDesktop':
+        return this.terminals.tasks.deleteTask(ID.parse(raw));
       case 'task.retry': {
         const p = z
           .object({ id: ID, text: z.string().trim().min(1).max(8000) })
@@ -1241,17 +1413,15 @@ export class Service {
             sidebarWidth: z.number().int().min(220).max(480).optional(),
             composerHeight: z.number().int().min(170).max(520).optional(),
             panelWidths: z
-              .partialRecord(
-                z.enum([
-                  'terminalList',
-                  'terminalTree',
-                  'gitList',
-                  'gitChanges',
-                  'connectionsList',
-                  'members',
-                ]),
-                z.number().int().min(160).max(640),
-              )
+              .strictObject({
+                terminalList: z.number().int().min(180),
+                terminalTree: z.number().int().min(160),
+                gitList: z.number().int().min(180),
+                gitChanges: z.number().int().min(180),
+                connectionsList: z.number().int().min(160).max(640),
+                members: z.number().int().min(160).max(640),
+              })
+              .partial()
               .optional(),
             pinnedCollapsed: z.boolean().optional(),
           })
@@ -1272,6 +1442,11 @@ export class Service {
             theme: z.enum(['dark', 'light', 'system']),
             fontSize: z.number().int().min(12).max(20),
             terminalFontSize: z.number().int().min(10).max(32).optional(),
+            desktopAcpDefaults: z.object({
+              codex: z.object({ model: z.string().trim().min(1).max(1024), reasoningEffort: z.enum(reasoningEfforts) }).strict(),
+              claudeCode: z.object({ model: z.string().trim().min(1).max(1024), reasoningEffort: z.enum(reasoningEfforts) }).strict(),
+              antigravity: z.object({ model: z.string().trim().min(1).max(1024), reasoningEffort: z.enum(reasoningEfforts) }).strict(),
+            }).strict().optional(),
           })
           .strict()
           .parse(raw);
@@ -1313,7 +1488,9 @@ export class Service {
             rel.startsWith('..') ||
             isAbsolute(rel) ||
             this.store.state.agents.some((a) => overlaps(a.workspace, actual)) ||
-            this.store.state.conversations.some((c) => c.workspace && overlaps(c.workspace, actual)) ||
+            this.store.state.conversations.some((c) =>
+              [c.workspace, ...(c.additionalWorkspaces ?? [])].some((root) => root && overlaps(root, actual)),
+            ) ||
             this.store.state.terminalProjects.some((p) => overlaps(p.workspace, actual)) ||
             this.store.state.terminals.some((t) => overlaps(t.workspace, actual)) ||
             this.store.state.repositories.some((r) => overlaps(r.path, actual))
@@ -1343,6 +1520,7 @@ export class Service {
             'handoffs',
             'terminalProjects',
             'terminals',
+            'acpTasks',
             'repositories',
             'schedules',
           ] as const)
@@ -1351,6 +1529,7 @@ export class Service {
           s.provider.verified = {};
           s.settings.onboarded = false;
           delete s.settings.terminalTabs;
+          delete s.settings.gitProjectGroups;
         });
         try {
           for (const target of purgeTargets) {
@@ -1414,33 +1593,60 @@ export class Service {
         return this.updater.check();
       case 'update.download':
         return this.updater.download();
+      case 'update.download.full':
+        return this.updater.download(true);
+      case 'update.later':
+      case 'update.ignore': {
+        const version = z.string().min(1).max(150).parse(raw);
+        if (this.updater.state.version !== version) return false;
+        if (method === 'update.ignore') this.store.mutate(s => {
+          const ignored = s.settings.ignoredUpdateVersions ??= [];
+          if (!ignored.includes(version)) ignored.push(version);
+        });
+        this.updater.dismissReminder(version);
+        return true;
+      }
+      case 'update.now':
       case 'update.install': {
-        if (this.updater.state.status !== 'downloaded') throw new Error('更新尚未完整下载并校验');
-        const checkWrites = () => {
-          if (this.git.busy || this.codexImport.busy) throw new Error('请等待 Git 操作或会话导入完成后安装更新。');
-        };
-        checkWrites();
-        if (this.scheduler.busy || this.terminals.busy) {
-          const choice = await dialog.showMessageBox({
-            type: 'warning', title: '仍有任务或终端在运行', message: '立即更新会停止正在执行的任务，并在重启时关闭终端。',
-            buttons: ['稍后更新', '停止并立即更新'], defaultId: 0, cancelId: 0,
-          });
-          if (choice.response !== 1) return false;
-          checkWrites();
-          if (this.updater.state.status !== 'downloaded') return false;
-          if (this.scheduler.busy) await this.scheduler.stopAll();
+        if (method === 'update.now') {
+          const version = z.string().min(1).max(150).parse(raw);
+          if (this.updater.state.version !== version) return false;
+          if (this.updater.state.status !== 'downloaded') {
+            const result = await this.updater.download();
+            if (result.status !== 'downloaded' || this.updater.state.version !== version) return false;
+          }
         }
-        try {
-          checkWrites();
-          this.updater.install();
-          return true;
-        } catch (error) {
-          if (!this.store.state.settings.signedOut) this.scheduler.enable();
-          throw error;
-        }
+        return this.installingUpdate ??= this.installUpdate().finally(() => { this.installingUpdate = undefined; });
       }
       default:
         throw new Error(`不支持的操作：${method}`);
+    }
+  }
+  private async installUpdate() {
+    if (this.updater.state.status !== 'downloaded') throw new Error('更新尚未完整下载并校验');
+    const version = this.updater.state.version;
+    const checkWrites = () => {
+      if (this.git.busy || this.codexImport.busy) throw new Error('请等待 Git 操作或会话导入完成后安装更新。');
+    };
+    checkWrites();
+    if (this.scheduler.busy || this.terminals.busy) {
+      const choice = await dialog.showMessageBox({
+        type: 'warning', title: '仍有任务或终端在运行', message: '立即更新会停止正在执行的任务，并在重启时关闭终端。',
+        buttons: ['稍后更新', '停止并立即更新'], defaultId: 0, cancelId: 0,
+      });
+      if (choice.response !== 1) return false;
+      checkWrites();
+      if (this.updater.state.status !== 'downloaded' || this.updater.state.version !== version) return false;
+      if (this.scheduler.busy) await this.scheduler.stopAll();
+    }
+    try {
+      checkWrites();
+      if (this.updater.state.version !== version) throw new Error('待安装的版本已更改，请重新检查更新。');
+      this.updater.install();
+      return true;
+    } catch (error) {
+      if (!this.store.state.settings.signedOut) this.scheduler.enable();
+      throw error;
     }
   }
   private async pickAttachments(remaining: number) {

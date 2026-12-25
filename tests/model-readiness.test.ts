@@ -59,7 +59,7 @@ it('repairs the exact never-started archived/new-session model block across rest
   f.store.close();
   const reopened = new Store(f.root);
   try {
-    expect(reopened.state.agents[0]).toMatchObject({ model: 'gpt-6.2-sol', modelPending: false });
+    expect(reopened.state.agents[0]).toMatchObject({ model: 'gpt-6.3-astra', modelPending: false });
     expect(reopened.state.deliveries[0]).toMatchObject({ state: 'queued', taskId });
     expect(reopened.state.queues[0].paused).toBe(false);
     expect(reopened.state.tasks[0].status).toBe('pending');

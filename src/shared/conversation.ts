@@ -1,5 +1,7 @@
 import type { AppState, Conversation, UserProfile } from './types';
 
+export const MAX_ADDITIONAL_WORKSPACES = 10;
+
 export const limitName = (name: string) => Array.from(name).slice(0, 20).join('');
 export const defaultGroupName = (names: string[], profile?: UserProfile) =>
   limitName([profile?.name || '我', ...names].join('、'));

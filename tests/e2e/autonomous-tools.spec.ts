@@ -11,7 +11,7 @@ test('real native patch and commands proceed automatically; only an explicit que
   const root = mkdtempSync(join(tmpdir(), 'YiSpace 自动工具 ')),
     workspace = join(root, 'workspace');
   mkdirSync(workspace);
-  const patch = '*** Begin Patch\n*** Add File: sample.txt\n+one\n+two\n*** End Patch';
+  const patch = '*** Begin Patch\n*** Add File: sample.txt\n+one\n+two\n*** Add File: second.txt\n+++three\n*** End Patch';
   const commands = [
     "Write-Output 'line-one'; Write-Output 'line-two'; Write-Output 'line-three'; Write-Output 'line-four'; Write-Output 'line-five'",
     "Write-Output 'expected fixture failure'; exit 1",
@@ -38,6 +38,7 @@ test('real native patch and commands proceed automatically; only an explicit que
             }
           : {
               type: 'function_call',
+              namespace: 'mcp__chat',
               name: 'yibot_action',
               arguments: JSON.stringify(
                 n === 4
@@ -99,15 +100,21 @@ test('real native patch and commands proceed automatically; only an explicit que
     await expect(page.getByText('等待你的回复', { exact: true })).toBeVisible({ timeout: 60000 });
     expect(requests).toBe(4);
     expect(readFileSync(join(workspace, 'sample.txt'), 'utf8')).toContain('one\ntwo');
+    expect(readFileSync(join(workspace, 'second.txt'), 'utf8')).toContain('++three');
     const state = await snap();
     expect(state.tasks).toHaveLength(0);
     expect(state.interactions.map((i) => i.kind)).toEqual(['questions']);
     expect(state.agents.every((a) => a.permissionMode === 'full')).toBe(true);
     await expect(page.locator('.run-activity')).toHaveCount(0);
     const patchTrace = state.traces.find((t) => t.toolInfo?.kind === 'files')!;
-    expect(patchTrace.toolInfo?.files?.[0]).toMatchObject({ operation: 'add', added: 2, removed: 0 });
+    expect(patchTrace.toolInfo?.files).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: expect.stringMatching(/sample\.txt$/), operation: 'add', added: 2, removed: 0 }),
+      expect.objectContaining({ path: expect.stringMatching(/second\.txt$/), operation: 'add', added: 1, removed: 0 }),
+    ]));
+    expect(patchTrace.detail).toContain('+one');
+    expect(patchTrace.detail).toContain('+++three');
     const patchCard = page.locator(`[data-trace-id="${patchTrace.id}"]`);
-    await expect(patchCard.locator('summary').first()).toContainText('已新增');
+    await expect(patchCard.locator('summary').first()).toContainText('已编辑 2 个文件 (+3 -0)');
     const commandTrace = state.traces.find((t) => t.toolInfo?.command?.includes("Write-Output 'line-one'"))!;
     const command = page.locator(`[data-trace-id="${commandTrace.id}"] .chat-tool`);
     await expect(command).toHaveAttribute('open');

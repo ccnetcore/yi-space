@@ -1,15 +1,33 @@
 import type { Attachment, Message } from '../shared/types';
+import type { DraftAgentMention } from './acp-draft-mentions';
+import { missingMentions } from '../shared/mentions';
+
+export function restoreChatMentions(message: Pick<Message, 'text' | 'mentions' | 'inlineMentions'>, name: (id: string) => string) {
+  const { text, mentions, inlineMentions } = message;
+  const agentMentions: DraftAgentMention[] = [];
+  let prefix = '';
+  for (const key of missingMentions(text, mentions, name, inlineMentions)) {
+    const label = '@' + name(key);
+    agentMentions.push({ key, label, start: prefix.length });
+    prefix += label + ' ';
+  }
+  for (const ref of inlineMentions ?? []) {
+    agentMentions.push({ key: ref.id, label: ref.label, start: prefix.length + ref.start });
+  }
+  return { text: prefix + text, agentMentions, mentions: [] };
+}
 
 interface ChatDraft {
   text: string;
   attachments: Attachment[];
   mentions: string[];
+  agentMentions: DraftAgentMention[];
   quote?: Message;
   replyTo?: string;
   publishTask: boolean;
 }
 
-const emptyDraft: ChatDraft = { text: '', attachments: [], mentions: [], publishTask: false };
+const emptyDraft: ChatDraft = { text: '', attachments: [], mentions: [], agentMentions: [], publishTask: false };
 
 // One entry per conversation for the lifetime of the open window.
 export class ChatDraftEntry {

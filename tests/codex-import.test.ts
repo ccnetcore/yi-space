@@ -86,7 +86,10 @@ it('imports complete paginated ancestry and legacy history independently, resume
       serialized = JSON.stringify(last.input);
     expect(serialized).toContain('ORANGE-421');
     expect(serialized.match(/ORANGE-421/g)).toHaveLength(1);
-    expect(last.tools.some((t: any) => t.name === 'yibot_action')).toBe(true);
+    expect(last.tools.find((t: any) => t.name === 'mcp__chat')?.tools).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: 'yibot_action' })]),
+    );
+    expect(last.tools.some((t: any) => t.name === 'yibot_action')).toBe(false);
     expect(last.tools.some((t: any) => t.name === 'old_host_tool')).toBe(false);
     expect(store.state.mappings[0].threadId).toBe(mapping.threadId);
     expect([f.parent.path, f.fork.path, f.legacy.path].map(hash)).toEqual(before);

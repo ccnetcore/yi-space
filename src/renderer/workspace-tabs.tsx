@@ -26,6 +26,8 @@ export function WorkspaceTabs({
   open,
   close,
   rename,
+  archiveSession,
+  batchArchive,
   deleteSession,
   move,
   sessionId,
@@ -37,6 +39,8 @@ export function WorkspaceTabs({
   open: (tab: WorkTab) => void;
   close: (keys: string[]) => void;
   rename: (tab: WorkTab) => void;
+  archiveSession?: (record: TerminalRecord) => void;
+  batchArchive?: (id: string) => void;
   deleteSession: (record: TerminalRecord) => void;
   move: (id: string, targetId: string) => void;
   sessionId?: string;
@@ -199,7 +203,7 @@ export function WorkspaceTabs({
                 rename(tabs[index]);
               }}
             >
-              重命名
+              {tabs[index].record?.remoteEndpoint ? '编辑' : '重命名'}
             </button>
             {tabs.length > 1 && (['right', 'bottom'] as const).map(side => (
               <button key={side} role="menuitem" onClick={() => {
@@ -227,6 +231,18 @@ export function WorkspaceTabs({
                 {label}
               </button>
             ))}
+            {tabs[index].record && archiveSession && (
+              <button role="menuitem" onClick={() => {
+                setMenu(undefined);
+                archiveSession(tabs[index].record!);
+              }}>归档</button>
+            )}
+            {tabs[index].record && batchArchive && (
+              <button role="menuitem" onClick={() => {
+                setMenu(undefined);
+                batchArchive(tabs[index].record!.id);
+              }}>批量归档</button>
+            )}
             {tabs[index].record && (
               <button role="menuitem" className="danger" onClick={() => {
                 setMenu(undefined);

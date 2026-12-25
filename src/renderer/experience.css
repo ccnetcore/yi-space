@@ -526,6 +526,13 @@ button.brand-mark:focus-visible {
 .publish-task-toggle:has(input:checked) {
   color: var(--text);
 }
+.publish-task-routing-hint {
+  display: block;
+  padding: 0 10px 4px;
+  color: var(--muted);
+  font-size: 0.7rem;
+  line-height: 1.5;
+}
 .composer-bottom > small {
   min-width: 0;
   overflow: hidden;

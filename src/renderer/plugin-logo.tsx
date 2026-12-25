@@ -1,4 +1,4 @@
-import { Puzzle } from 'lucide-react';
+import { Github, Gitlab, Puzzle } from 'lucide-react';
 
 const logos: Record<string, string> = {
   'qq-mail': new URL('./qq-mail.ico', import.meta.url).href,
@@ -7,7 +7,11 @@ const logos: Record<string, string> = {
 };
 
 export function PluginLogo({ id, size = 32 }: { id: string; size?: number }) {
-  return logos[id] ? (
+  return id === 'gitlab-mcp' ? (
+    <Gitlab className="plugin-logo" size={size} aria-hidden="true" />
+  ) : id === 'github-mcp' ? (
+    <Github className='plugin-logo' size={size} aria-hidden='true' />
+  ) : logos[id] ? (
     <img className="plugin-logo" src={logos[id]} width={size} height={size} alt="" />
   ) : (
     <Puzzle className="plugin-logo" size={size} aria-hidden="true" />

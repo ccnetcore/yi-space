@@ -5,6 +5,45 @@ import { DEFAULT_REASONING_EFFORT } from '../shared/reasoning';
 import { id, type Store } from './store';
 import { legacyAgentPresets, legacyCompanionV2, legacyAutonomyPresetsV3 } from './legacy-presets';
 
+function createPresetAgent(store: Store, p: (typeof agentPresets)[number]) {
+  const agentId = id();
+  const workspace = join(store.state.settings.workspaceRoot, agentId);
+  mkdirSync(workspace, { recursive: true });
+  return {
+    id: agentId,
+    name: p.name,
+    avatar: `builtin:${p.id}`,
+    description: p.description,
+    personality: p.personality,
+    model: store.state.provider.defaultModel,
+    reasoningEffort: DEFAULT_REASONING_EFFORT,
+    workspace,
+    memoryEnabled: true,
+    permissionMode: 'full' as const,
+    revision: 1,
+    modelPending: !store.state.provider.defaultModel,
+    deleted: false,
+    createdAt: Date.now(),
+    presetId: p.id,
+  };
+}
+
+export function restorePresetAgent(store: Store, presetId: string) {
+  const preset = agentPresets.find((p) => p.id === presetId);
+  if (!preset) throw new Error('默认角色不存在');
+  return store.mutate((s) => {
+    const candidates = s.agents.filter((a) => a.presetId === presetId);
+    const existing = candidates.find((a) => !a.deleted) ?? candidates[0];
+    if (existing) {
+      existing.deleted = false;
+      return existing;
+    }
+    const agent = createPresetAgent(store, preset);
+    s.agents.push(agent);
+    return agent;
+  });
+}
+
 export function seedPresetAgents(store: Store) {
   const version = store.state.settings.presetAgentsVersion ?? 0;
   if (version >= 4) return;
@@ -17,28 +56,7 @@ export function seedPresetAgents(store: Store) {
     version < 1 ? agentPresets : version < 2 ? agentPresets.filter((p) => p.id === 'finance') : []
   )
     .filter((p) => !store.state.agents.some((a) => a.name === p.name))
-    .map((p) => {
-      const agentId = id();
-      const workspace = join(store.state.settings.workspaceRoot, agentId);
-      mkdirSync(workspace, { recursive: true });
-      return {
-        id: agentId,
-        name: p.name,
-        avatar: `builtin:${p.id}`,
-        description: p.description,
-        personality: p.personality,
-        model: store.state.provider.defaultModel,
-        reasoningEffort: DEFAULT_REASONING_EFFORT,
-        workspace,
-        memoryEnabled: true,
-        permissionMode: 'full' as const,
-        revision: 1,
-        modelPending: !store.state.provider.defaultModel,
-        deleted: false,
-        createdAt: Date.now(),
-        presetId: p.id,
-      };
-    });
+    .map((p) => createPresetAgent(store, p));
   store.mutate((s) => {
     for (const agent of s.agents) {
       if (agent.deleted || !agent.presetId) continue;

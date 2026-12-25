@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { randomUUID, createHash } from 'node:crypto';
+import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -7,6 +7,7 @@ import type { Store } from '../store';
 import { successorConversation } from '../conversation-list';
 import { uploadWeixinImage } from './weixin-image';
 import { feishuCli, inheritedFeishuCli, type FeishuEvent } from './feishu-cli';
+import { createQqbot, type QqbotClient, type QqbotFactory, type QqbotMessage, type QqbotReplyTarget } from './qqbot';
 import { WEIXIN_PUSH_LIMIT } from '../../shared/connections';
 import { errorContext } from '../diagnostics';
 import type {
@@ -36,9 +37,15 @@ interface Credentials {
   context: string;
   cursor: string;
 }
+interface QqbotCredentials {
+  appId: string;
+  appSecret: string;
+}
 interface StoredConnection extends Omit<ConnectionRecord, 'status' | 'activated' | 'login' | 'account'> {
   generation: string;
   credentials?: Credentials;
+  qqbot?: QqbotCredentials;
+  qqPeer?: { scope: 'c2c' | 'group'; targetId: string; senderId: string };
   bot?: { botId: string; name: string };
   profile?: string;
   cliWorkspace?: 'local';
@@ -48,6 +55,7 @@ interface StoredConnection extends Omit<ConnectionRecord, 'status' | 'activated'
   quotaEpoch?: string;
   authExpired?: boolean;
   minSeq: number;
+  localSyncFrom?: number;
   enabledAt: number;
   observed: string[];
   received: string[];
@@ -59,6 +67,7 @@ interface Activity extends ConnectionActivity {
   imageId?: string;
   command?: ConnectionCommand;
   commandStarted?: boolean;
+  replyTarget?: QqbotReplyTarget;
 }
 interface Data {
   version: 1;
@@ -95,9 +104,10 @@ export interface ConnectionDependencies {
   };
   request?: WeixinRequest;
   feishu?: typeof feishuCli;
+  qqbot?: QqbotFactory;
   log?: (event: string, details: Record<string, unknown>) => void;
 }
-type OutboundReply = { id: string; key: string; text?: string; sourceMessageId?: string; imageIds?: string[] };
+type OutboundReply = { id: string; key: string; text?: string; sourceMessageId?: string; imageIds?: string[]; replyTarget?: QqbotReplyTarget };
 const targetKindSchema = z.enum(['chat', 'acp']);
 const ID = z.string().uuid();
 const nameSchema = z.string().trim().min(1).max(40);
@@ -123,6 +133,8 @@ export class ConnectionManager extends EventEmitter {
   private request: WeixinRequest;
   private feishu: typeof feishuCli;
   private installing?: Promise<unknown>;
+  private qqPairings = new Map<string, { scope: 'c2c' | 'group'; code: string; expiresAt: number }>();
+  private qqbots = new Map<string, { client?: QqbotClient; controller: AbortController; generation: string; status: 'connecting' | 'connected' | 'error' }>();
   constructor(
     private store: Store,
     private deps: ConnectionDependencies,
@@ -146,17 +158,21 @@ export class ConnectionManager extends EventEmitter {
           ID.parse(r.generation);
           nameSchema.parse(r.name);
           targetKindSchema.optional().parse(r.targetKind);
-          if (!['weixin', 'feishu'].includes(r.kind) || !Array.isArray(r.observed) || !Array.isArray(r.received))
+          if (!['weixin', 'feishu', 'qqbot'].includes(r.kind) || !Array.isArray(r.observed) || !Array.isArray(r.received))
             throw new Error();
           if (r.credentials) {
             weixinBaseUrl(r.credentials.baseUrl);
             if (![r.credentials.token, r.credentials.userId, r.credentials.botId].every((v) => validText(v)))
               throw new Error();
           }
+          if (r.qqbot && (!validText(r.qqbot.appId, 128) || !validText(r.qqbot.appSecret, 512))) throw new Error();
+          if (r.qqPeer && (!['c2c', 'group'].includes(r.qqPeer.scope) || !validText(r.qqPeer.targetId, 512) || !validText(r.qqPeer.senderId, 512))) throw new Error();
         }
         this.data = data;
         this.mutate((next) => {
           for (const r of next.records) {
+            r.localSyncFrom ??= this.lastSeq(r.conversationId);
+            if (r.kind === 'qqbot' && !r.qqPeer) r.generation = randomUUID();
             // Keep previously selected profiles and verified bots in their original CLI environment.
             if (r.kind === 'feishu' && !r.bot && !r.profile) r.cliWorkspace = 'local';
             if (r.kind === 'feishu' && !r.chatId && !r.peerOpenId) {
@@ -172,6 +188,11 @@ export class ConnectionManager extends EventEmitter {
             r.remainingPushes = r.credentials?.context && since >= 0 ? Math.max(0, WEIXIN_PUSH_LIMIT - used) : 0;
           }
           for (const a of next.activities) {
+            const record = next.records.find(item => item.id === a.connectionId);
+            if (record?.kind === 'qqbot' && !record.qqPeer && a.status === 'pending') {
+              a.status = 'cancelled';
+              a.error = '请重新授权 QQ 接收人';
+            }
             if (a.status === 'sending') {
               a.status = 'unknown';
               a.error = '发送期间应用退出，请在对方会话核对结果。';
@@ -197,6 +218,7 @@ export class ConnectionManager extends EventEmitter {
       records: this.data.records.map((r) => {
         const login = this.logins.get(r.id);
         const error = this.targetError(r.conversationId, r.targetKind) ?? r.error;
+        const qqbot = this.qqbots.get(r.id);
         return {
           id: r.id,
           kind: r.kind,
@@ -204,10 +226,12 @@ export class ConnectionManager extends EventEmitter {
           conversationId: r.conversationId,
           targetKind: r.targetKind ?? 'chat',
           enabled: r.enabled,
-          status:
+          status: r.kind === 'qqbot' && r.enabled && r.qqbot
+            ? qqbot?.status ?? 'connecting'
+            :
             login && !terminalLogin(login.status)
               ? 'connecting'
-              : !(r.credentials || r.bot)
+              : !(r.credentials || r.bot || r.qqbot)
                 ? 'draft'
                 : !r.enabled
                   ? 'paused'
@@ -216,9 +240,10 @@ export class ConnectionManager extends EventEmitter {
                     : error
                       ? 'error'
                       : 'connected',
-          activated: !!(r.credentials?.context || r.verifiedChat),
-          account: r.credentials?.userId ?? r.bot?.name,
-          mode: r.mode, chatId: r.chatId ?? r.peerOpenId,
+          activated: !!(r.credentials?.context || r.verifiedChat || r.qqPeer),
+          account: r.credentials?.userId ?? r.bot?.name ?? r.qqbot?.appId,
+          mode: r.qqPeer ? (r.qqPeer.scope === 'group' ? 'group' : 'p2p') : r.mode,
+          chatId: r.qqPeer?.targetId ?? r.chatId ?? r.peerOpenId,
           remainingPushes: r.kind === 'weixin' ? r.remainingPushes ?? 0 : undefined,
           error,
           createdAt: r.createdAt,
@@ -240,7 +265,7 @@ export class ConnectionManager extends EventEmitter {
       activities: this.data.activities
         .slice(-200)
         .reverse()
-        .map(({ generation, sourceKey, sourceMessageId, command, commandStarted, ...a }) => a),
+        .map(({ generation, sourceKey, sourceMessageId, command, commandStarted, replyTarget, ...a }) => a),
       error: this.fatal || undefined,
     };
   }
@@ -279,7 +304,9 @@ export class ConnectionManager extends EventEmitter {
   }
   private targetError(id: string, kind: ConnectionTargetKind = 'chat') {
     if (kind === 'acp') {
-      if (!id || !this.store.state.terminals.some(t => t.id === id)) return '绑定的桌面端会话已删除，请更换会话。';
+      const terminal = id ? this.store.state.terminals.find(t => t.id === id) : undefined;
+      if (!terminal) return '绑定的桌面端会话已删除，请更换会话。';
+      if (terminal.archivedAt) return '绑定的桌面端会话已归档，请恢复或更换会话。';
       if (!this.deps.acp?.isOpen(id)) return '请在「终端与桌面端」打开绑定的桌面端会话并连接 ACP。';
     } else if (!this.store.state.conversations.some(c => c.id === id && !c.archivedAt && !c.scheduleId)) {
       return '请选择未归档的普通会话。';
@@ -305,6 +332,7 @@ export class ConnectionManager extends EventEmitter {
       !this.stopped &&
       !this.fatal &&
       !!this.usable(r) &&
+      (r.kind !== 'qqbot' || !!r.qqPeer) &&
       a.generation === r.generation &&
       a.conversationId === r.conversationId
     );
@@ -314,6 +342,7 @@ export class ConnectionManager extends EventEmitter {
     this.stopped = false;
     this.timer = setInterval(() => this.tick(), 1000);
     this.timer.unref();
+    this.tick();
   }
   repairArchivedBindings() {
     const stale = this.data.records.filter(record => record.conversationId && (record.targetKind === 'acp'
@@ -332,6 +361,7 @@ export class ConnectionManager extends EventEmitter {
     for (const record of stale) {
       this.polling.get(record.id)?.abort();
       this.sending.get(record.id)?.abort();
+      this.stopQqbot(record.id);
       this.nextPoll.delete(record.id);
     }
     this.mutate((data) => {
@@ -342,6 +372,7 @@ export class ConnectionManager extends EventEmitter {
         record.generation = randomUUID();
         record.enabledAt = Date.now();
         record.minSeq = this.lastSeq(record.conversationId);
+        record.localSyncFrom = record.minSeq;
         record.observed = [];
         delete record.error;
         for (const activity of data.activities) {
@@ -358,6 +389,7 @@ export class ConnectionManager extends EventEmitter {
     clearInterval(this.timer);
     this.timer = undefined;
     for (const controller of [...this.polling.values(), ...this.sending.values()]) controller.abort();
+    for (const [id] of this.qqbots) this.stopQqbot(id);
     for (const login of this.logins.values()) login.controller.abort();
     this.logins.clear();
   }
@@ -374,6 +406,28 @@ export class ConnectionManager extends EventEmitter {
     if (method === 'connection.list') return this.snapshot();
     if (this.fatal) throw new Error(this.fatal);
     if (method === 'connection.feishu.check') return this.feishu.check();
+    if (method === 'connection.qq.pair') {
+      const { id, scope } = z.object({ id: ID, scope: z.enum(['c2c', 'group']) }).strict().parse(raw);
+      const record = this.record(id);
+      if (record.kind !== 'qqbot' || !this.usable(record) || this.qqbots.get(id)?.status !== 'connected')
+        throw new Error('请先连接 QQ 机器人');
+      if (record.qqPeer) throw new Error('请先解除原 QQ 授权');
+      this.checkQqTarget(id, record.conversationId, record.targetKind);
+      const pairing = { scope, code: randomBytes(8).toString('hex'), expiresAt: Date.now() + 300000 };
+      this.qqPairings.set(id, pairing);
+      return pairing;
+    }
+    if (method === 'connection.qq.unbind') {
+      const id = ID.parse(raw);
+      if (this.record(id).kind !== 'qqbot') throw new Error('请选择 QQ 机器人');
+      await this.call('connection.update', { id, enabled: false });
+      this.mutate(data => {
+        const record = data.records.find(item => item.id === id)!;
+        delete record.qqPeer;
+        record.generation = randomUUID();
+      });
+      return true;
+    }
     if (method === 'connection.feishu.install') {
       const part = z.enum(['cli', 'im']).parse(raw);
       if (this.installing) throw new Error('安装进行中，请稍后重新检测。');
@@ -387,6 +441,7 @@ export class ConnectionManager extends EventEmitter {
         z.object({ ...base, kind: z.literal('feishu'), mode: z.enum(['p2p', 'group']),
           profile: z.string().trim().min(1).max(256).optional(), chatId: z.string().trim().regex(/^(oc|ou)_[\w-]{1,128}$/).optional() }).strict()
           .refine(p => p.mode === 'p2p' || p.chatId?.startsWith('oc_'), '群聊需要 oc_ 开头的会话 ID'),
+        z.object({ ...base, kind: z.literal('qqbot'), appId: z.string().trim().regex(/^\d{1,32}$/), appSecret: z.string().trim().min(1).max(512) }).strict(),
       ]).parse(raw);
       if (p.kind === 'feishu') {
         const env = await this.feishu.check();
@@ -395,12 +450,15 @@ export class ConnectionManager extends EventEmitter {
       this.requireTarget(p.conversationId, p.targetKind);
       if (this.data.records.length >= 20) throw new Error('最多保存 20 个连接，请先移除闲置连接');
       const r: StoredConnection = {
-        ...p,
+        ...(p.kind === 'qqbot'
+          ? { kind: p.kind, name: p.name, conversationId: p.conversationId, targetKind: p.targetKind, qqbot: { appId: p.appId, appSecret: p.appSecret } }
+          : p),
         ...(p.kind === 'feishu' && { cliWorkspace: 'local' }),
         id: randomUUID(),
         enabled: false,
         generation: randomUUID(),
         minSeq: this.lastSeq(p.conversationId),
+        localSyncFrom: this.lastSeq(p.conversationId),
         enabledAt: Date.now(),
         observed: [],
         received: [],
@@ -423,39 +481,57 @@ export class ConnectionManager extends EventEmitter {
           targetKind: targetKindSchema.optional(),
           enabled: z.boolean().optional(),
           chatId: z.string().trim().regex(/^oc_[\w-]{1,128}$/).optional(),
+          appId: z.string().trim().regex(/^\d{1,32}$/).optional(),
+          appSecret: z.string().trim().min(1).max(512).optional(),
         })
         .strict()
         .parse(raw);
       const old = this.record(p.id);
+      if ((p.appId || p.appSecret) && old.kind !== 'qqbot')
+        throw new Error('仅 QQ 机器人支持更新凭据');
+      const changingQqbot = !!(p.appId || p.appSecret);
+      const nextQqbot = changingQqbot
+        ? { appId: p.appId ?? old.qqbot?.appId ?? '', appSecret: p.appSecret ?? old.qqbot?.appSecret ?? '' }
+        : undefined;
+      if (nextQqbot && (!nextQqbot.appId || !nextQqbot.appSecret))
+        throw new Error('请填写完整的 QQ 机器人 AppID 和 AppSecret');
       if (p.chatId && (old.kind !== 'feishu' || old.enabled || this.polling.has(old.id) || old.chatId))
         throw new Error('请先暂停待绑定的飞书私聊连接。');
       if (p.targetKind && !p.conversationId) throw new Error('请选择绑定会话');
       const targetKind = p.conversationId ? (p.targetKind ?? 'chat') : old.targetKind;
       const changingTarget = !!p.conversationId && (p.conversationId !== old.conversationId || targetKind !== (old.targetKind ?? 'chat'));
       if (p.conversationId || p.enabled) this.requireTarget(p.conversationId ?? old.conversationId, targetKind);
-      if (p.enabled && (!(old.credentials || old.bot) || (old.kind === 'feishu' && !old.verifiedChat)))
+      if (p.enabled && (!(old.credentials || old.bot || old.qqbot || nextQqbot) || (old.kind === 'feishu' && !old.verifiedChat)))
         throw new Error('请先完成机器人连接');
       if (changingTarget && old.enabled)
         throw new Error('请先暂停连接，再更换绑定会话');
+      if (changingTarget && old.qqPeer) this.checkQqTarget(old.id, p.conversationId!, targetKind);
       const login = this.logins.get(p.id);
       if (login && !terminalLogin(login.status) && changingTarget)
         throw new Error('请先取消扫码再更换会话');
-      if (p.enabled === false) {
+      if (p.enabled === false || changingQqbot) {
         this.polling.get(p.id)?.abort();
         this.sending.get(p.id)?.abort();
+        this.stopQqbot(p.id);
       }
       this.mutate((d) => {
         const r = d.records.find((r) => r.id === p.id)!;
         if (p.name) r.name = p.name;
         if (p.chatId) { r.chatId = p.chatId; r.verifiedChat = false; delete r.pairingCode; }
+        if (nextQqbot) {
+          if (nextQqbot.appId !== r.qqbot?.appId) delete r.qqPeer;
+          r.qqbot = nextQqbot;
+          r.error = undefined;
+        }
         if (p.conversationId) {
           r.conversationId = p.conversationId;
           r.targetKind = targetKind;
         }
         if (p.enabled !== undefined) r.enabled = p.enabled;
-        if (p.conversationId !== undefined || p.enabled !== undefined) {
-          if (changingTarget || r.targetKind === 'acp') r.generation = randomUUID();
+        if (p.conversationId !== undefined || p.enabled !== undefined || changingQqbot) {
+          if (changingTarget || r.targetKind === 'acp' || changingQqbot) r.generation = randomUUID();
           r.minSeq = this.lastSeq(r.conversationId);
+          r.localSyncFrom = r.minSeq;
           r.enabledAt = Date.now();
           r.observed = [];
           for (const a of d.activities)
@@ -467,6 +543,8 @@ export class ConnectionManager extends EventEmitter {
       });
       this.nextPoll.delete(p.id);
       this.deps.log?.('connection.updated', { connectionId: p.id, enabled: p.enabled });
+      const updated = this.record(p.id);
+      if (old.kind === 'qqbot' && updated.enabled && (p.enabled || changingQqbot)) void this.startQqbot(updated);
       return true;
     }
     if (method === 'connection.remove') {
@@ -475,6 +553,7 @@ export class ConnectionManager extends EventEmitter {
       this.cancelLogin(id);
       this.polling.get(id)?.abort();
       this.sending.get(id)?.abort();
+      this.stopQqbot(id);
       this.mutate((d) => {
         d.records = d.records.filter((r) => r.id !== id);
         d.activities = d.activities.filter((a) => a.connectionId !== id);
@@ -538,6 +617,7 @@ export class ConnectionManager extends EventEmitter {
     const r = this.record(id);
     this.requireTarget(r.conversationId, r.targetKind);
     this.cancelLogin(id);
+    this.stopQqbot(id);
     this.polling.get(id)?.abort();
     this.sending.get(id)?.abort();
     this.mutate((d) => {
@@ -546,6 +626,19 @@ export class ConnectionManager extends EventEmitter {
       for (const a of d.activities)
         if (a.connectionId === id && a.status === 'pending') a.status = 'cancelled';
     });
+    if (r.kind === 'qqbot') {
+      this.mutate(d => {
+        const current = d.records.find(record => record.id === id)!;
+        current.enabled = true;
+        current.enabledAt = Date.now();
+        current.minSeq = this.lastSeq(current.conversationId);
+        current.observed = [];
+        current.generation = randomUUID();
+        current.error = undefined;
+      });
+      await this.startQqbot(this.record(id));
+      return true;
+    }
     const login: Login = {
       status: 'creating',
       feishuStage: r.kind === 'feishu' ? 'bot' : undefined,
@@ -588,6 +681,128 @@ export class ConnectionManager extends EventEmitter {
   }
   private feishuFor(record: StoredConnection) {
     return record.cliWorkspace === 'local' ? this.feishu : this.deps.feishu ?? inheritedFeishuCli;
+  }
+  private stopQqbot(id: string) {
+    this.qqPairings.delete(id);
+    const runtime = this.qqbots.get(id);
+    if (!runtime) return;
+    this.qqbots.delete(id);
+    runtime.controller.abort();
+    runtime.client?.stop();
+  }
+  private async startQqbot(record: StoredConnection) {
+    if (this.stopped || !record.qqbot || !record.enabled || this.qqbots.has(record.id)) return;
+    const runtime: { client?: QqbotClient; controller: AbortController; generation: string; status: 'connecting' | 'connected' | 'error' } = {
+      controller: new AbortController(), generation: record.generation, status: 'connecting',
+    };
+    this.qqbots.set(record.id, runtime);
+    this.emit('changed');
+    try {
+      const client = await (this.deps.qqbot ?? createQqbot)(record.qqbot.appId, record.qqbot.appSecret);
+      const current = this.data.records.find(item => item.id === record.id && item.generation === record.generation);
+      if (runtime.controller.signal.aborted || !current || !current.enabled || this.stopped) {
+        runtime.controller.abort();
+        client.stop();
+        return;
+      }
+      runtime.client = client;
+      const setState = (status: typeof runtime.status) => {
+        if (this.qqbots.get(record.id) !== runtime) return;
+        runtime.status = status;
+        const saved = this.data.records.find(item => item.id === record.id && item.generation === record.generation);
+        if (status === 'connected' && saved?.error) this.mutate(data => { delete data.records.find(item => item.id === record.id)!.error; });
+        if (status === 'error' && saved && !saved.error)
+          this.mutate(data => { data.records.find(item => item.id === record.id)!.error = 'QQ 机器人连接失败，请检查开放平台配置和凭据。'; });
+        this.emit('changed');
+      };
+      client.on('ready', () => setState('connected'));
+      client.on('resumed', () => setState('connected'));
+      client.on('disconnected', event => setState(event.willReconnect ? 'connecting' : 'error'));
+      client.on('error', () => this.deps.log?.('connection.qqbot_error', { connectionId: record.id }));
+      client.on('message', (_context, message) => {
+        if (this.qqbots.get(record.id) === runtime) this.qqbotEvent(record, message);
+      });
+      void client.start(runtime.controller.signal).catch(() => {
+        if (!runtime.controller.signal.aborted) {
+          setState('error');
+          this.deps.log?.('connection.qqbot_start_failed', { connectionId: record.id });
+        }
+      });
+    } catch {
+      if (!runtime.controller.signal.aborted && this.qqbots.get(record.id) === runtime) {
+        runtime.status = 'error';
+        const current = this.data.records.find(item => item.id === record.id && item.generation === record.generation);
+        if (current && !current.error)
+          this.mutate(data => { data.records.find(item => item.id === record.id)!.error = 'QQ 机器人连接失败，请检查开放平台配置和凭据。'; });
+        this.deps.log?.('connection.qqbot_start_failed', { connectionId: record.id });
+        this.emit('changed');
+      }
+    }
+  }
+  private checkQqTarget(id: string, conversationId: string, targetKind: ConnectionTargetKind = 'chat') {
+    if (this.data.records.some(item => item.id !== id && item.qqPeer && item.conversationId === conversationId &&
+      (item.targetKind ?? 'chat') === targetKind)) throw new Error('该会话已有 QQ 接收人，请为其他私聊或群聊选择独立会话');
+  }
+  private qqbotEvent(record: StoredConnection, message: QqbotMessage) {
+    const current = this.data.records.find(item => item.id === record.id && item.generation === record.generation);
+    if (this.stopped || !current || !this.usable(current) || !['c2c', 'group'].includes(message.kind) || message.author?.isBot ||
+      !validText(message.senderId, 512) || message.kind !== message.replyTarget?.scope ||
+      !validText(message.messageId, 512) || !validText(message.replyTarget?.targetId, 512) ||
+      !validText(message.replyTarget?.msgId, 512) || !['c2c', 'group'].includes(message.replyTarget.scope) ||
+      current.received.includes(message.messageId)) return;
+    const timestamp = Date.parse(message.timestamp);
+    if (Number.isFinite(timestamp) && timestamp < current.enabledAt) return;
+    let text = typeof message.content === 'string' ? message.content.trim() : '';
+    const { scope, targetId } = message.replyTarget;
+    const senderId = message.senderId;
+    if (scope === 'c2c' && senderId !== targetId) return;
+    if (scope === 'group') {
+      const mention = [`<@!${current.qqbot!.appId}>`, `<@${current.qqbot!.appId}>`].find(prefix => text.startsWith(prefix));
+      if (mention) text = text.slice(mention.length).trim();
+      else if (message.rawEventType === 'GROUP_MESSAGE_CREATE') return;
+    }
+    if (!current.qqPeer) {
+      const pairing = this.qqPairings.get(record.id);
+      if (!pairing || pairing.expiresAt <= Date.now() || pairing.scope !== scope || text !== `/bind ${pairing.code}`) return;
+      this.qqPairings.delete(record.id);
+      try {
+        this.checkQqTarget(record.id, current.conversationId, current.targetKind);
+        if (this.data.records.some(item => item.id !== record.id && item.qqbot?.appId === current.qqbot?.appId &&
+          item.qqPeer?.scope === scope && item.qqPeer.targetId === targetId)) throw new Error('该 QQ 会话已绑定到其他连接');
+      } catch (error) {
+        this.mutate(data => { data.records.find(item => item.id === record.id)!.error = (error as Error).message; });
+        return;
+      }
+      this.mutate(data => {
+        const saved = data.records.find(item => item.id === current.id)!;
+        saved.qqPeer = { scope, targetId, senderId };
+        saved.minSeq = this.lastSeq(saved.conversationId);
+        saved.enabledAt = Date.now();
+        saved.observed = [];
+        saved.received = [message.messageId];
+        delete saved.error;
+      });
+      return;
+    }
+    if (current.qqPeer.scope !== scope || current.qqPeer.targetId !== targetId || current.qqPeer.senderId !== senderId || /^\/bind(?:\s|$)/i.test(text)) return;
+    const supported = !!text && text.length <= 64000;
+    const sourceKey = [record.id, record.generation, message.messageId].join(':');
+    this.mutate(data => {
+      const saved = data.records.find(item => item.id === record.id)!;
+      saved.received = [...saved.received.slice(-1999), message.messageId];
+      saved.lastReceivedAt = Date.now();
+      delete saved.error;
+      const overflow = data.activities.filter(activity => activity.direction === 'in' && activity.status === 'pending').length >= 200;
+      data.activities.push({
+        id: messageId(sourceKey), sourceKey, connectionId: record.id, conversationId: record.conversationId,
+        generation: record.generation, direction: 'in', status: supported && !overflow ? 'pending' : 'failed',
+        text: text.slice(0, 64000) || '[QQ 非文字消息]', retryable: supported,
+        command: supported ? this.bindCommand(record, text) : undefined,
+        replyTarget: message.replyTarget,
+        error: !supported ? '目前支持文字消息，图片和文件请在 YiSpace 查看。' : overflow ? '待处理消息过多，请稍后重试。' : undefined,
+        createdAt: Date.now(),
+      });
+    });
   }
   private async configureFeishu(record: StoredConnection, login: Login) {
     const signal = login.controller.signal;
@@ -822,7 +1037,10 @@ export class ConnectionManager extends EventEmitter {
     }
     for (const r of this.data.records) {
       if (!this.usable(r)) continue;
-      if (!this.polling.has(r.id) && (this.nextPoll.get(r.id) ?? 0) <= Date.now())
+      if (r.kind === 'qqbot') {
+        if (!this.qqbots.has(r.id)) void this.startQqbot(r);
+        if (!r.qqPeer) continue;
+      } else if (!this.polling.has(r.id) && (this.nextPoll.get(r.id) ?? 0) <= Date.now())
         void this.pollAccount(r).catch((error) => this.backgroundFailure(error));
       const stop = this.data.activities.find(
         (a) =>
@@ -841,7 +1059,8 @@ export class ConnectionManager extends EventEmitter {
       const outgoing = this.data.activities.find(
         (a) => a.connectionId === r.id && a.direction === 'out' && a.status === 'pending',
       );
-      const canSend = r.kind === 'feishu' ? r.verifiedChat : r.credentials?.context && (r.remainingPushes ?? 0) > 0;
+      const canSend = r.kind === 'qqbot' ? this.qqbots.get(r.id)?.status === 'connected'
+        : r.kind === 'feishu' ? r.verifiedChat : r.credentials?.context && (r.remainingPushes ?? 0) > 0;
       if (outgoing && canSend && !this.sending.has(r.id))
         void this.deliver(r, outgoing).catch((error) => this.backgroundFailure(error));
     }
@@ -849,7 +1068,7 @@ export class ConnectionManager extends EventEmitter {
   private usable(r: StoredConnection) {
     return (
       r.enabled &&
-      (r.credentials || r.bot) &&
+      (r.credentials || r.bot || r.qqbot) &&
       !r.authExpired &&
       !this.targetError(r.conversationId, r.targetKind)
     );
@@ -1035,6 +1254,7 @@ export class ConnectionManager extends EventEmitter {
             direction: 'out',
             status: 'pending',
             text: reply,
+            replyTarget: activity.replyTarget,
             createdAt: Date.now(),
           });
         });
@@ -1050,7 +1270,7 @@ export class ConnectionManager extends EventEmitter {
           if (this.stopped || this.fatal || !current || current.generation !== activity.generation ||
             current.targetKind !== 'acp' || current.conversationId !== activity.conversationId || !this.usable(current)) return;
           const key = 'acp:' + activity.id;
-          if (!current.observed.includes(key)) this.queueReplies([{ id: current.id, key, text }]);
+          if (!current.observed.includes(key)) this.queueReplies([{ id: current.id, key, text, replyTarget: activity.replyTarget }]);
         });
       } else if (!this.store.state.messages.some((m) => m.id === activity.id))
         await this.deps.receive({
@@ -1077,16 +1297,57 @@ export class ConnectionManager extends EventEmitter {
       a.finishedAt = Date.now();
     });
   }
+  private pushTarget(record: StoredConnection): QqbotReplyTarget | undefined {
+    if (record.qqPeer) return { scope: record.qqPeer.scope, targetId: record.qqPeer.targetId };
+  }
+  localAcpTurn(id: string, inputId: string) {
+    const targets = this.data.records.filter(record => record.targetKind === 'acp' && record.conversationId === id &&
+      this.usable(record) && (record.kind !== 'qqbot' || record.qqPeer));
+    if (!targets.length || this.stopped || this.fatal) return;
+    return (part: 'input' | 'reply', text: string) => {
+      if (this.stopped || this.fatal || !text.trim()) return;
+      const key = `acp:${inputId}:${part}`;
+      const replies: OutboundReply[] = [];
+      for (const target of targets) {
+        const current = this.data.records.find(item => item.id === target.id && item.generation === target.generation);
+        if (!current || current.conversationId !== id || !this.usable(current) || current.observed.includes(key)) continue;
+        replies.push({ id: current.id, key, text, replyTarget: this.pushTarget(current) });
+      }
+      try { this.queueReplies(replies); } catch (error) { this.backgroundFailure(error); }
+    };
+  }
   private collect() {
+    const chats = this.data.records.filter(record => record.targetKind !== 'acp' && this.usable(record) &&
+      (record.kind !== 'feishu' || record.verifiedChat) && (record.kind !== 'qqbot' || record.qqPeer));
+    if (!chats.length) return;
     const collected: OutboundReply[] = [];
-    for (const r of this.data.records) {
-      if (r.targetKind === 'acp' || !this.usable(r) || (r.kind === 'feishu' && !r.verifiedChat)) continue;
+    const state = this.store.state;
+    const byId = new Map(state.messages.map(message => [message.id, message]));
+    const origins = new Map<string, Message>();
+    for (const delivery of state.deliveries) {
+      if (!delivery.runId || delivery.state === 'discarded') continue;
+      const input = byId.get(delivery.rootMessageId ?? delivery.messageId);
+      if (!input || input.conversationId !== delivery.conversationId) continue;
+      const origin = input.runId ? origins.get(input.runId) ?? input : input;
+      if (!origins.has(delivery.runId) || origin.source) origins.set(delivery.runId, origin);
+    }
+    for (const r of chats) {
       const messages = this.store.state.messages.filter(
-        (m) => m.conversationId === r.conversationId && m.seq > r.minSeq && m.sender === 'agent',
+        (m) => m.conversationId === r.conversationId && m.seq > r.minSeq &&
+          (m.sender === 'agent' || (m.sender === 'user' && !m.source && !m.desktopCreator && m.seq > (r.localSyncFrom ?? r.minSeq))),
       );
       const folded = this.store.state.conversations.find((c) => c.id === r.conversationId)?.foldToolCalls;
       const keys = new Set(r.observed);
       for (const m of messages) {
+        if (m.sender === 'user') {
+          const key = `input:${m.id}`;
+          if (!keys.has(key)) {
+            keys.add(key);
+            collected.push({ id: r.id, key, text: `我\n${m.text}${m.attachments.length ? '\n[包含附件，请在 YiSpace 查看]' : ''}`,
+              sourceMessageId: m.id, replyTarget: this.pushTarget(r) });
+          }
+          continue;
+        }
         const interaction = m.interactionId
           ? this.store.state.interactions.find(
               (i) => i.id === m.interactionId && i.kind === 'questions' && i.state === 'pending',
@@ -1099,8 +1360,11 @@ export class ConnectionManager extends EventEmitter {
             : `message:${m.id}`;
         if (keys.has(key)) continue;
         if (m.interactionId && !interaction) continue;
-        const run = this.store.state.runs.find((run) => run.id === m.runId);
+        const runId = interaction?.runId ?? m.runId;
+        const run = this.store.state.runs.find((run) => run.id === runId);
         if (!interaction && run && liveStatuses.includes(run.status)) continue;
+        const origin = runId ? origins.get(runId) : undefined;
+        if (origin && (origin.seq <= r.minSeq || (origin.source && origin.source.connectionId !== r.id))) continue;
         const last =
           interaction || !m.runId
             ? m
@@ -1116,7 +1380,11 @@ export class ConnectionManager extends EventEmitter {
           collected.push({ id: r.id, key });
           continue;
         }
-        const imageIds = interaction || r.kind === 'feishu' ? [] : last.attachments.filter((id) => {
+        const inbound = origin?.source?.kind === 'qqbot' ? this.data.activities.find(activity =>
+          activity.direction === 'in' && activity.id === origin.id && activity.connectionId === r.id &&
+          activity.generation === r.generation) : undefined;
+        const replyTarget = inbound?.replyTarget ?? this.pushTarget(r);
+        const imageIds = interaction || r.kind !== 'weixin' ? [] : last.attachments.filter((id) => {
           const file = this.store.state.attachments.find((entry) => entry.id === id);
           return file && (file.kind === 'image' || (file.result && /\.(?:png|jpe?g|webp)$/i.test(file.name)));
         });
@@ -1125,7 +1393,7 @@ export class ConnectionManager extends EventEmitter {
           : `${last.senderName}\n${last.text}${last.attachments.length > imageIds.length ? '\n[包含附件，请在 YiSpace 查看]' : ''}`;
         if (!interaction && !last.text.trim() && !last.attachments.length) continue;
         keys.add(key);
-        collected.push({ id: r.id, key, text, sourceMessageId: last.id, imageIds });
+        collected.push({ id: r.id, key, text, sourceMessageId: last.id, imageIds, replyTarget });
       }
     }
     this.queueReplies(collected);
@@ -1157,6 +1425,7 @@ export class ConnectionManager extends EventEmitter {
             sourceKey: `${item.key}:${part.key}`,
             imageId: part.imageId,
             sourceMessageId: item.sourceMessageId,
+            replyTarget: item.replyTarget,
             direction: 'out',
             status: overflow ? 'failed' : 'pending',
             text: part.text,
@@ -1219,7 +1488,12 @@ export class ConnectionManager extends EventEmitter {
           stored.remainingPushes = Math.max(0, (stored.remainingPushes ?? 0) - 1);
         }
       });
-      if (r.kind === 'feishu') {
+      if (r.kind === 'qqbot') {
+        const client = this.qqbots.get(r.id)?.client;
+        if (!client || !activity.replyTarget || !r.qqPeer || activity.replyTarget.scope !== r.qqPeer.scope ||
+          activity.replyTarget.targetId !== r.qqPeer.targetId) throw new Error('QQ 回复目标已失效');
+        await client.sendText(activity.replyTarget, activity.text);
+      } else if (r.kind === 'feishu') {
         await this.feishuFor(r).send(r.profile ?? 'yispace-' + r.id, r.chatId!, activity.text, activity.id, controller.signal);
       } else {
       const credentials = r.credentials!;
@@ -1268,7 +1542,7 @@ export class ConnectionManager extends EventEmitter {
           ? error.message
           : '发送结果未知，请在对方会话核对；不会自动重发。',
       );
-      if (!controller.signal.aborted) this.connectionError(r, error);
+      if (!controller.signal.aborted && r.kind !== 'qqbot') this.connectionError(r, error);
       this.deps.log?.('connection.send_failed', { connectionId: r.id, activityId: activity.id });
     } finally {
       if (this.sending.get(r.id) === controller) this.sending.delete(r.id);

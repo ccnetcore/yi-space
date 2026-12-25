@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { accessSync, constants, readFileSync, realpathSync, renameSync, statSync } from 'node:fs';
+import { accessSync, constants, lstatSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { open, realpath, rm } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { WorkspacePreview } from '../shared/workbench';
@@ -9,6 +9,47 @@ const imageTypes: Record<string, string> = {
   '.png': 'png', '.jpg': 'jpeg', '.jpeg': 'jpeg', '.gif': 'gif', '.webp': 'webp',
   '.ico': 'x-icon', '.bmp': 'bmp',
 };
+
+export function workspaceMutationPath(root: string, path: string, allowMissingParents = false) {
+  if (!isAbsolute(root) || relative(root, realpathSync(root)) !== '') throw new Error('工作区路径已变化');
+  const target = resolve(root, path);
+  const rel = relative(root, target);
+  if (!rel || isAbsolute(rel) || path.split(/[\\/]/).includes('..') || rel.split(sep).some(part =>
+    part === '..' || /^(?:\.git|git~1)$/i.test(part) || /[. ]$|[\x00-\x1f:]/.test(part)))
+    throw new Error('仅可更改工作区内的普通文件，不能操作 Git 元数据');
+  let current = root;
+  for (const part of rel.split(sep)) {
+    current = join(current, part);
+    const entry = lstatSync(current, { throwIfNoEntry: false });
+    if (!entry) {
+      if (!allowMissingParents && current !== target) throw new Error('请先选择已存在的文件夹');
+      break;
+    }
+    if (entry.isSymbolicLink() || relative(current, realpathSync(current)) !== '')
+      throw new Error('不能通过符号链接更改工作区文件');
+    if (current === target ? !entry.isFile() : !entry.isDirectory()) throw new Error('只能操作普通文件');
+  }
+  return target;
+}
+
+export function createWorkspaceFile(root: string, parent: string, name: string) {
+  if (!name.trim() || /[\\/:*?"<>|\x00-\x1f]|[. ]$/.test(name) || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name))
+    throw new Error('请输入有效的文件名，不含路径');
+  if (parent.split(/[\\/]/).includes('..')) throw new Error('无效的工作区文件夹');
+  const target = workspaceMutationPath(root, join(parent, name));
+  try {
+    writeFileSync(target, '', { flag: 'wx' });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('同名文件已存在');
+    throw error;
+  }
+  return target;
+}
+
+export function deleteWorkspaceFile(root: string, path: string) {
+  unlinkSync(workspaceMutationPath(root, path));
+  return true;
+}
 
 async function workspaceFile(root: string, path: string) {
   const target = await realpath(resolve(root, path));
@@ -66,7 +107,7 @@ export async function previewWorkspaceFile(root: string, path: string): Promise<
 }
 
 export async function saveWorkspaceFile(root: string, path: string, content: string, expected: string) {
-  const target = await workspaceFile(root, path);
+  const target = workspaceMutationPath(root, path);
   const { stat, bytes } = await readBytes(target, textLimit);
   const current = bytes && describe(target, bytes);
   if (!bytes || current?.kind !== 'text') throw new Error('仅支持编辑 1 MB 以内的文本文件');

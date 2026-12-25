@@ -46,15 +46,20 @@ test('Claude keeps native history when switching both ways and only offers Messa
     const send = data => console.log(JSON.stringify({ jsonrpc:'2.0', ...data }));
     const config = [{ id:'model', type:'select', category:'model', name:'Model',
       currentValue:process.env.ANTHROPIC_MODEL || 'adapter-default',
-      options:[{value:'adapter-default', name:'Adapter default'}] },
+      options:[{value:'adapter-default', name:'Adapter default'}, ...(process.env.ANTHROPIC_MODEL && process.env.ANTHROPIC_MODEL !== 'adapter-default' ? [{value:process.env.ANTHROPIC_MODEL, name:process.env.ANTHROPIC_MODEL}] : [])] },
       {id:'mode',type:'select',category:'mode',name:'Mode',currentValue:'default',
         options:[{value:'default',name:'Default'},{value:'bypassPermissions',name:'Bypass permissions'}]}];
+    let awaitingApproval;
     require('node:readline').createInterface({ input:process.stdin }).on('line', line => {
-      const {method, id, params} = JSON.parse(line);
+      const {method, id, params, result} = JSON.parse(line);
+      if (id === 'review-change') {
+        require('node:fs').writeFileSync('approval-result', JSON.stringify(result.outcome));
+        send({id:awaitingApproval,result:{stopReason:'end_turn'}});
+      }
       if (method === 'initialize') send({id,result:{protocolVersion:1,agentCapabilities:{loadSession:true},authMethods:[]}});
       if (method === 'session/new') send({id,result:{sessionId:require('node:crypto').randomUUID(),configOptions:config}});
       if (method === 'session/set_config_option') {
-        if (params.configId === 'mode' && params.value === 'bypassPermissions') {
+        if (params.configId === 'mode' && config[1].options.some(option => option.value === params.value)) {
           config[1].currentValue = params.value;
           send({id,result:{configOptions:config}});
         } else send({id,error:{code:-32602,message:'relaunch with custom model'}});
@@ -62,6 +67,13 @@ test('Claude keeps native history when switching both ways and only offers Messa
       const reply = () => send({method:'session/update',params:{sessionId:params.sessionId,
         update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Claude fixture reply'}}}});
       if (method === 'session/prompt') {
+        if (params.prompt[0]?.text === '检查审批' && config[1].currentValue === 'default') {
+          awaitingApproval = id;
+          send({id:'review-change',method:'session/request_permission',params:{sessionId:params.sessionId,
+            toolCall:{toolCallId:'edit',title:'编辑 README',kind:'edit',rawInput:{path:'README.md'}},
+            options:[{kind:'allow_once',optionId:'edit:1',name:'允许一次'},{kind:'reject_once',optionId:'reject:1',name:'拒绝本次'}]}});
+          return;
+        }
         if (config[1].currentValue !== 'bypassPermissions') {
           send({id,error:{code:-32603,message:'Tool permission mode was not applied'}});
           return;
@@ -133,18 +145,34 @@ test('Claude keeps native history when switching both ways and only offers Messa
     await expect(page.getByRole('button', { name: '切换到终端' })).toBeEnabled();
     await expect(page.getByRole('tab', { name: '配置文件' })).toHaveCount(0);
     await expect(desktop.getByRole('button', { name: /^思考强度/ })).toHaveCount(0);
+    await desktop.getByRole('button', { name: '审批行为：完全访问' }).click();
+    const picker = page.locator('.permission-picker:popover-open');
+    await expect(picker.getByRole('button')).toHaveCount(2);
+    await picker.getByRole('button', { name: '默认审批' }).click();
+    await expect(desktop.getByRole('button', { name: '审批行为：默认审批' })).toBeEnabled();
     await desktop.getByRole('button', { name: /^选择模型/ }).click();
     const quick = page.getByRole('dialog', { name: /^选择模型/ });
-    await expect(quick.getByRole('group').getByRole('button')).toHaveCount(2);
+    await expect(quick.locator('h4')).toHaveText(['意心Ai模型库', '自定义模型库', '本地工具模型库']);
     await quick.getByRole('button', { name: '浏览全部模型' }).click();
     const library = page.getByRole('dialog', { name: '切换模型' });
-    await expect(library.getByRole('group').getByRole('button')).toHaveCount(2);
+    await expect(library.locator('h4')).toHaveText(['意心Ai模型库', '自定义模型库', '本地工具模型库']);
     await expect(library.getByRole('button', { name: '双协议 Messages' })).toBeVisible();
     await library.getByRole('button', { name: 'Messages 模型' }).click();
     await expect.poll(async () => (await snapshot()).terminals[1]?.acpModel).toBe('messages');
     const failedRow = page.locator('.project-session.selected').getByRole('img', { name: '意外终止' });
     const failedStatus = desktop.getByRole('status').filter({ hasText: 'Claude Code 意外终止' });
     const input = desktop.getByLabel('ACP 编程指令');
+    await input.fill('检查审批');
+    await input.press('Enter');
+    const approval = desktop.getByRole('region', { name: '待审批操作' });
+    await expect(approval).toContainText('README.md');
+    await expect(desktop.getByRole('button', { name: '审批行为：默认审批' })).toBeDisabled();
+    await approval.getByRole('button', { name: '拒绝本次' }).click();
+    await expect(approval).toHaveCount(0);
+    expect(JSON.parse(readFileSync(join(workspace, 'approval-result'), 'utf8')))
+      .toEqual({ outcome: 'selected', optionId: 'reject:1' });
+    await desktop.getByRole('button', { name: '审批行为：默认审批' }).click();
+    await page.locator('.permission-picker:popover-open').getByRole('button', { name: '完全访问' }).click();
     await input.fill('触发限流');
     await input.press('Enter');
     await expect(desktop.getByRole('alert')).toContainText('429 Too Many Requests');
@@ -173,9 +201,9 @@ test('Claude keeps native history when switching both ways and only offers Messa
     expect(record).toMatchObject({ engine: 'claudeCode', mode: 'acp', name: 'Claude Code 2' });
     expect(record.sessionId).toBeTruthy();
     expect(record.sessionId).not.toBe(sessionId);
-    await expect(page.evaluate(id => window.yispace.call('terminal.acp.configure', {
+    await page.evaluate(id => window.yispace.call('terminal.acp.configure', {
       id, configId:'model', value:'responses-only'
-    }), record.id)).rejects.toThrow('Messages');
+    }), record.id);
     await page.getByRole('button', { name: '切换到终端' }).click();
     await expect.poll(cliArgs).toEqual(['--resume', record.sessionId, '--dangerously-skip-permissions', '--settings', expect.any(String)]);
     await page.getByRole('button', { name: '切换到桌面端' }).click();
@@ -193,6 +221,12 @@ test('Claude keeps native history when switching both ways and only offers Messa
     await restore.getByRole('button', { name: '恢复并打开' }).click();
     await expect.poll(cliArgs).toEqual(['--resume', externalId, '--dangerously-skip-permissions', '--settings', expect.any(String)]);
     expect((await snapshot()).terminals[2]).toMatchObject({ mode: 'terminal', engine: 'claudeCode', sessionId: externalId });
+    await page.locator('.project-session').filter({hasText:record.name}).click();
+    await page.locator('.acp-workspace:visible').getByRole('button', {name:'新建对话'}).click();
+    await expect(page.locator('.acp-workspace:visible').getByRole('heading', {name:'在这个工作区开始编程'})).toBeVisible();
+    const fresh = (await snapshot()).terminals[3];
+    expect(fresh).toMatchObject({engine:'claudeCode', acpModel:'responses-only', acpPermission:'bypassPermissions', projectId:record.projectId});
+    expect((await snapshot()).terminals[1].sessionId).toBe(record.sessionId);
   } finally {
     await app.close();
   }

@@ -35,6 +35,19 @@ artwork sources and color/accessory choices are documented in
 Code syntax highlighting uses highlight.js 11.11.1 under the BSD-3-Clause license,
 included in `assets/licenses/highlight.js-LICENSE`.
 
+## Message math
+
+Message formulas use `remark-math` 6.0.0, `mdast-util-math` 3.0.0 and
+`micromark-extension-math` 3.1.0 for parsing, and KaTeX 0.16.47 for local
+typesetting. KaTeX styles and fonts are bundled for offline use. The MIT
+notices are included in `assets/licenses/message-math-LICENSE`.
+
 ## Codex agent icon
 
 The terminal and ACP views use the monochrome OpenAI mark from LobeHub Icons, as represented in Octopus's agent icon catalog. The MIT license is included in `assets/licenses/lobehub-icons-LICENSE`.
+
+## Tencent QQ Bot Node.js SDK
+
+QQ bot connections use `@tencent-connect/qqbot-nodejs` 1.1.0, published by
+Tencent under the MIT License. The license is included in
+`assets/licenses/qqbot-nodejs-LICENSE`.

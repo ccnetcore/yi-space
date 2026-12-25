@@ -1,4 +1,5 @@
 import { serialDependencyBlocked } from './task-execution';
+import { activeAcpTask, type AcpTask } from './acp-tasks';
 import type { AppState, Task } from './types';
 import { liveStatuses } from './types';
 
@@ -39,6 +40,21 @@ export function taskHasWork(s: Readonly<AppState>, ids: Set<string>) {
 
 export function canDeleteTask(s: Readonly<AppState>, task: Task) {
   return !task.parentId && !taskHasWork(s, taskTree(s, task.id));
+}
+
+function reportInProgress(task: AcpTask) {
+  const delivery = task.delivery;
+  return delivery?.state === 'queued' ||
+    (delivery?.state === 'pending' && !delivery.error && !delivery.manual && !task.creatorStopped);
+}
+
+export function desktopTaskDeletionBlock(state: Readonly<AppState>, task: AcpTask) {
+  if (activeAcpTask(task)) return '这项委派尚未结束，请先在任务详情中完成或取消任务。';
+  if (reportInProgress(task)) return '任务回报正在投递或排队，请等待投递结束后再删除。';
+  const child = state.acpTasks.find(item => item.parentTaskId === task.id && (activeAcpTask(item) || reportInProgress(item)));
+  if (child) return `子任务「${child.title}」尚未结束或正在投递回报，请先处理该子任务。`;
+  const linked = task.chat && state.tasks.find(item => item.id === task.chat?.taskId);
+  if (linked && !canDeleteTask(state, linked)) return '关联的聊天任务仍在执行或排队，请先停止任务。';
 }
 
 export function conversationActivity(s: Readonly<AppState>, conversationId: string) {

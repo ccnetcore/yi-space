@@ -5,10 +5,10 @@ import { join } from 'node:path';
 import { Store } from '../src/main/store';
 import { seedPresetAgents } from '../src/main/preset-agents';
 
-it('defaults new profiles to gpt-6.2-sol and upgrades only blank built-in model selections', () => {
+it('defaults new profiles to gpt-6.3-astra and upgrades only blank built-in model selections', () => {
   const root = mkdtempSync(join(tmpdir(), 'yispace-model-migration-'));
   let store = new Store(root);
-  expect(store.state.provider.defaultModel).toBe('gpt-6.2-sol');
+  expect(store.state.provider.defaultModel).toBe('gpt-6.3-astra');
   expect(store.state.provider.hasKey).toBe(false);
   seedPresetAgents(store);
   store.mutate((s) => {
@@ -20,9 +20,9 @@ it('defaults new profiles to gpt-6.2-sol and upgrades only blank built-in model 
   });
   store.close();
   store = new Store(root);
-  expect(store.state.provider.defaultModel).toBe('gpt-6.2-sol');
-  expect(store.state.provider.models).toEqual(['gpt-6.2-sol', 'custom-model']);
-  expect(store.state.agents[0].model).toBe('gpt-6.2-sol');
+  expect(store.state.provider.defaultModel).toBe('gpt-6.3-astra');
+  expect(store.state.provider.models).toEqual(['gpt-6.3-astra', 'custom-model']);
+  expect(store.state.agents[0].model).toBe('gpt-6.3-astra');
   expect(store.state.agents[0].modelPending).toBe(false);
   expect(store.state.agents[1].model).toBe('custom-model');
   store.mutate((s) => {

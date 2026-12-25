@@ -13,6 +13,7 @@ import {
   MessageCircle,
   Pin,
   PinOff,
+  ListChecks,
   Trash2,
 } from 'lucide-react';
 import type { Conversation, Snapshot } from '../shared/types';
@@ -23,6 +24,7 @@ import {
   PIN_COLLAPSE_THRESHOLD,
   type ConversationSummary,
 } from '../shared/conversation-list';
+import { BatchArchive } from './session-archive';
 import { ConversationAvatar } from './conversation-avatar';
 import { ConfirmAction, type Act } from './ui';
 import { conversationActivity } from '../shared/task-state';
@@ -48,6 +50,7 @@ function ConversationMenu({
   act,
   onSelect,
   onDelete,
+  onBatchArchive,
 }: {
   chat: Conversation;
   anchor: MenuAnchor;
@@ -55,6 +58,7 @@ function ConversationMenu({
   act: Act;
   onSelect: (chat: Conversation) => void;
   onDelete: (chat: Conversation) => void;
+  onBatchArchive: (id: string) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState({ left: anchor.x, top: anchor.y });
@@ -149,6 +153,9 @@ function ConversationMenu({
         <Archive size={17} />
         归档会话
       </button>
+      <button role="menuitem" onClick={() => { close(); onBatchArchive(chat.id); }}>
+        <ListChecks size={17} />批量归档
+      </button>
       <button
         role="menuitem"
         onClick={() => {
@@ -196,6 +203,7 @@ export function ConversationList({
   const [menu, setMenu] = useState<MenuAnchor>();
   const [deleting, setDeleting] = useState<Conversation>();
   const [drag, setDrag] = useState<{ id: string; group: string; target?: string; height: number }>();
+  const [batchId, setBatchId] = useState<string>();
   const close = useCallback(() => setMenu(undefined), []);
   useEffect(close, [query, close]);
   const { pinned, regular } = partitionConversations(conversations, query);
@@ -423,7 +431,13 @@ export function ConversationList({
         </div>
       )}
       {menu && menuChat && (
-        <ConversationMenu chat={menuChat} anchor={menu} close={close} act={act} onSelect={onSelect} onDelete={setDeleting} />
+        <ConversationMenu chat={menuChat} anchor={menu} close={close} act={act} onSelect={onSelect} onDelete={setDeleting} onBatchArchive={setBatchId} />
+      )}
+      {batchId && (
+        <BatchArchive state={state} items={conversations} initial={batchId} onClose={() => setBatchId(undefined)}
+          onArchive={ids => act('conversation.archiveBatch', ids)}
+          warning={ids => state.connections?.records.some(record => record.conversationId && ids.includes(record.conversationId)) &&
+            <p>已绑定连接的会话将停止当前任务，并自动创建新会话接收消息。</p>} />
       )}
       {deleting && createPortal(
         <ConfirmAction title="直接删除会话？" label="确认删除" onClose={() => setDeleting(undefined)}

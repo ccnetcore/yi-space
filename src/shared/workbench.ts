@@ -8,6 +8,7 @@ export type AcpTurnResult =
 export interface AcpEntry {
   /** Outcome of the prompt that started this turn, attached to its user entry. */
   turnResult?: AcpTurnResult;
+  createdAt?: number;
   id: string;
   kind: 'user' | 'assistant' | 'thought' | 'tool' | 'plan';
   images?: AcpImage[];
@@ -38,6 +39,18 @@ export interface AcpOption {
   choices: { value: string; name: string }[];
 }
 export interface AcpSnapshot {
+  questions?: AcpQuestionForm[];
+  activeInputId?: string;
+  permission?: {
+    value: string;
+    choices: { value: string; name: string; description?: string | null }[];
+  };
+  approvals?: {
+    id: string;
+    title: string;
+    detail: string;
+    options: { optionId: string; name: string }[];
+  }[];
   options?: AcpOption[];
   usage?: { used: number; size: number };
   entries: AcpEntry[];
@@ -45,11 +58,29 @@ export interface AcpSnapshot {
   sendingNowId?: string;
   queuePaused: boolean;
   working: boolean;
-  lastTurnStatus?: AcpTurnResult['status'];
+  lastTurnStatus?: AcpTurnResult['status'] | 'waiting';
   turnStartedAt?: number;
   turnDurationMs?: number;
   connected: boolean;
   error?: string;
+}
+export interface AcpQuestionForm {
+  id: string;
+  message: string;
+  async: boolean;
+  fields: {
+    id: string;
+    title: string;
+    description?: string;
+    options?: { value: string; label: string; description?: string }[];
+    required: boolean;
+    secret: boolean;
+    noteFor?: string;
+  }[];
+}
+
+export function waitingForAcpAnswer(view: AcpSnapshot | undefined) {
+  return !!view?.questions?.some(form => !form.async);
 }
 export interface AcpEnvironment {
   cli: boolean;
@@ -62,9 +93,26 @@ export interface TerminalProject {
   workspace: string;
   listOrder?: number;
 }
+export type WorktreePlan =
+  | { available: false; reason: string }
+  | { available: true; name: string; path: string; branch: string; error?: string };
+export const remotePermissions = ['read-only', 'workspace', 'full'] as const;
+export type RemotePermission = typeof remotePermissions[number];
+export const DEFAULT_REMOTE_PERMISSION: RemotePermission = 'full';
+export const remotePermissionLabels: Record<RemotePermission, string> = {
+  'read-only': '工作区只读', workspace: '工作区执行', full: '完全访问',
+};
+
 export interface TerminalRecord {
+  acpPermission?: string;
+  remotePermission?: RemotePermission;
   /** Full remote session creation URL. Credentials are stored separately by the main process. */
   remoteEndpoint?: string;
+  remoteDefaultModel?: string;
+  /** Resolve the current YiXin AI provider key when opening this session. */
+  remoteUseYiKey?: boolean;
+  remoteKeySlot?: 'alternate';
+  remoteCredentialRevision?: number;
   projectId?: string;
   pinned?: boolean;
   mode?: WorkMode;
@@ -74,7 +122,9 @@ export interface TerminalRecord {
   listOrder?: number;
   workspace: string;
   acpModel?: string;
+  acpModelExplicit?: boolean;
   acpReasoningEffort?: string;
+  acpReasoningEffortExplicit?: boolean;
   extraArgs?: string;
   /** Legacy data retained only when its options cannot be migrated. Never executed. */
   startupCommand?: string;
@@ -84,10 +134,11 @@ export interface TerminalRecord {
   yolo?: boolean;
   noDaemon?: boolean;
   startedAt?: number;
+  archivedAt?: number;
   createdAt: number;
   updatedAt: number;
 }
-export type TerminalTurnStatus = 'idle' | 'working' | 'blocked' | 'completed' | 'failed' | 'cancelled';
+export type TerminalTurnStatus = 'idle' | 'working' | 'blocked' | 'waiting' | 'completed' | 'failed' | 'cancelled';
 export interface TerminalProcess {
   acpConnected?: boolean;
   pendingMode?: WorkMode;
@@ -122,6 +173,7 @@ export interface CodexConfigDocument extends CodexConfigFile {
 export interface ToolEnvironment {
   windows: boolean;
   powershell: string;
+  posixShell?: string;
   codex: string;
   npm: string;
   adapter?: string;
@@ -140,8 +192,13 @@ export interface TreeEntry {
 export interface GitRepository {
   id: string;
   name: string;
+  alias?: string;
   path: string;
   createdAt: number;
+  project?: string;
+}
+export function repositoryLabel(repo: GitRepository) {
+  return repo.alias || repo.name;
 }
 export interface GitFile {
   path: string;
@@ -150,11 +207,21 @@ export interface GitFile {
   worktree: string;
   conflict: boolean;
 }
+export function gitNewFileStatus(file: GitFile) {
+  if (file.conflict || file.originalPath || file.path.endsWith('/')) return;
+  const status = file.index + file.worktree;
+  if (status === '??' || status === 'A ' || status === 'AM') return status;
+}
 export interface GitBranch {
   name: string;
   current: boolean;
   remote: boolean;
   upstream: string;
+}
+export interface GitCommitFile {
+  path: string;
+  originalPath?: string;
+  status: string;
 }
 export interface GitCommit {
   hash: string;
@@ -174,6 +241,7 @@ export interface GitStatus {
   remotes: { name: string; url: string }[];
   stashes: { ref: string; message: string }[];
   merging: boolean;
+  rebasing: boolean;
   user: { name: string; email: string };
 }
 export interface WorkspaceBranches {

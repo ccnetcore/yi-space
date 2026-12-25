@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { CodexRuntime } from '../src/main/runtime/codex-runtime';
+import { ChatAcpRuntime as CodexRuntime } from '../src/main/runtime/chat-acp-runtime';
 import { CODEX_RUNTIME_VERSION } from '../src/shared/client-identity';
 import type { RuntimeEvent } from '../src/main/runtime/agent-runtime';
 async function main() {
@@ -12,7 +12,7 @@ async function main() {
   let tools: string[] = [];
   const bodies: any[] = [];
   let slow = false;
-  let nextTool: { name: string; arguments: string } | undefined;
+  let nextTool: { name: string; namespace?: string; arguments: string } | undefined;
   const server = createServer(async (req, res) => {
     if (!req.url?.includes('/responses')) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -47,8 +47,7 @@ async function main() {
         id: `fc_${requests}`,
         type: 'function_call',
         call_id: `call_${requests}`,
-        name: tool.name,
-        arguments: tool.arguments,
+        ...tool,
         status: 'completed',
       };
       emit('response.output_item.added', {
@@ -148,6 +147,8 @@ async function main() {
             contentItems: [{ type: 'inputText', text: 'fixture response confirmed' }],
             success: true,
           });
+        else if (e.method === 'item/tool/requestUserInput')
+          r.respond(e.requestId, { answers: { color: { answers: ['Blue'] } } });
         else if (e.method === 'item/commandExecution/requestApproval')
           r.respond(e.requestId, { decision: 'accept' });
         else r.respond(e.requestId, { decision: 'decline' });
@@ -227,6 +228,7 @@ async function main() {
     await runtime.close();
     nextTool = {
       name: 'yibot_action',
+      namespace: 'mcp__chat',
       arguments: JSON.stringify({ action: 'ask_user', text: 'fixture question' }),
     };
     runtime = attach(new CodexRuntime({ ...options, threadId: first.threadId }));
@@ -241,6 +243,23 @@ async function main() {
       .slice(dynamicStart)
       .some((e) => e.type === 'interaction' && e.method === 'item/tool/call');
     const imageSerialized = bodies.some((b) => JSON.stringify(b.input).includes('data:image/'));
+    if (!dynamicInteraction || !imageSerialized || !steerObserved || !fileOperation)
+      throw new Error('ACP chat action, image, steering or file contract failed');
+    await runtime.close();
+    const question = { id: 'color', header: 'Color', question: 'Which color should I use for the page background?',
+      options: [{ label: 'Blue', description: 'Use blue' }, { label: 'Green', description: 'Use green' }] };
+    nextTool = { name: 'request_user_input', arguments: JSON.stringify({ questions: [question] }) };
+    runtime = attach(new CodexRuntime({ ...options, threadId: first.threadId }));
+    const questionStart = events.length;
+    await runtime.start({ text: 'fixture question', images: [], clientId: 'question' });
+    await waitFor(() => events.slice(questionStart).some(e => e.type === 'done'));
+    const interaction = events.slice(questionStart).find(e => e.type === 'interaction' && e.method === 'item/tool/requestUserInput');
+    const field = interaction?.type === 'interaction' && Array.isArray(interaction.payload.questions)
+      ? interaction.payload.questions[0] : undefined;
+    if (field?.header !== question.header || field?.question !== question.question ||
+        !bodies.at(-1)?.input.some((item: { type: string; output?: unknown }) =>
+          item.type === 'function_call_output' && JSON.stringify(item.output)?.includes('Blue')))
+      throw new Error('Native question title, body or answer was lost');
     const report = {
       at: new Date().toISOString(),
       fixture: true,
@@ -256,6 +275,7 @@ async function main() {
       fileOperation,
       noPermissionInteraction: !permissionInteraction,
       dynamicInteraction,
+      nativeQuestion: true,
       imageSerialized,
       toolsExposed: tools,
       events: events.map((e) => e.type),

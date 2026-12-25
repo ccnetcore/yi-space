@@ -1,7 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AcpComposer } from './acp-composer';
+import { AcpQuestionCard } from './acp-question-card';
+import { waitingForAcpAnswer } from '../shared/workbench';
+import { inlineAgentParts, parseAcpInput } from '../shared/acp-tasks';
+import { AcpFloatingActions, useAcpContentWidth } from './acp-floating-actions';
 import { ModeTransition } from './work-mode-transition';
 import { ChatDraftEntry } from './chat-drafts';
+import { selectionKey } from './session-capabilities';
+import { acpTranscriptMarkdown } from './acp-transcript-markdown';
 import type { AcpEnvironment, AcpSnapshot, TerminalRecord } from '../shared/workbench';
 import { InstallProgress, ManualInstall, type Installation } from './cli-install';
 import { MessageMarkdown } from './message-markdown';
@@ -14,13 +20,16 @@ import {
   ChevronRight,
   ChevronDown,
   GitCompareArrows,
+  ListTodo,
+  CornerDownLeft,
+  Pencil,
 } from 'lucide-react';
 import { CopyableCode, CopyButton, HighlightedCode } from './copy-button';
 import { ToolOutput } from './tool-output';
-import type { Provider } from '../shared/types';
+import type { Snapshot } from '../shared/types';
 import type { WorkDocumentRequest } from './workspace-diff';
 import type { AcpEntry, AcpImage, AcpTurnResult } from '../shared/workbench';
-import { Modal } from './ui';
+import { ConversationImage, Modal } from './ui';
 import './work-acp.css';
 import { antigravityInstallUrl, workEngines, workInstallArgs, type WorkEngine } from '../shared/work-engines';
 import { AcpTag, EngineMark } from './codex-mark';
@@ -42,11 +51,74 @@ function InlineImage({ owner, image }: { owner: string; image: AcpImage }) {
       .catch(() => { if (alive) setSrc(undefined); });
     return () => { alive = false; };
   }, [owner, image.id]);
-  return src ? <img className="acp-inline-image" src={src} alt={image.name} /> : <span>{image.name}</span>;
+  return src ? (
+    <ConversationImage src={src} name={image.name} onError={() => setSrc(undefined)} />
+  ) : <span>{image.name}</span>;
 }
 
 function entryImages(owner: string, entry: AcpEntry) {
   return entry.images?.map((image) => <InlineImage key={image.id} owner={owner} image={image} />);
+}
+
+function AcpUserContent({ text }: { text: string }) {
+  const parsed = parseAcpInput(text);
+  if (parsed.kind === 'references') {
+    const parts = inlineAgentParts(parsed.body, parsed.agents);
+    if (parts) return <div className="acp-user-body">{parts.map((part, index) =>
+      typeof part === 'string' ? part : <span className="acp-user-mention-pill" key={index} title={part.name}>
+        {part.engine && part.engine in workEngines && <EngineMark engine={part.engine} size={12} />}
+        {part.kind && <MessageSquareText size={12} />}
+        {part.label}
+      </span>)}</div>;
+    return (
+      <div className="acp-user-structured">
+        <div className="acp-user-mentions">
+          {parsed.agents.map((agent, index) => (
+            <span className="acp-user-mention-pill" key={agent.id ?? `${agent.name}-${index}`}>
+              {agent.engine && agent.engine in workEngines && (
+                <span className="acp-user-mention-icon" aria-hidden="true">
+                  <EngineMark engine={agent.engine} size={12} />
+                </span>
+              )}
+              <span>@{agent.name}</span>
+            </span>
+          ))}
+        </div>
+        {parsed.body && <div className="acp-user-body">{parsed.body}</div>}
+      </div>
+    );
+  }
+  if (parsed.kind === 'task') {
+    return (
+      <div className="acp-user-structured acp-user-card is-task">
+        <div className="acp-user-card-head">
+          <span className="acp-user-card-tag">
+            <ListTodo size={12} aria-hidden="true" />
+            委派任务
+          </span>
+          <strong>{parsed.title}</strong>
+        </div>
+        {parsed.body && <div className="acp-user-body">{parsed.body}</div>}
+      </div>
+    );
+  }
+  if (parsed.kind === 'result') {
+    const body = parsed.body.replace(/^\n+/, '');
+    return (
+      <div className="acp-user-structured acp-user-card is-result">
+        <div className="acp-user-card-head">
+          <span className="acp-user-card-tag">
+            <CornerDownLeft size={12} aria-hidden="true" />
+            任务回报
+          </span>
+          <strong>{parsed.title}</strong>
+          <span className="acp-user-card-status">{parsed.status}</span>
+        </div>
+        {body && <div className="acp-user-body">{body}</div>}
+      </div>
+    );
+  }
+  return <>{parsed.text}</>;
 }
 
 function previewText(entry: AcpEntry, text = entry.text) {
@@ -213,13 +285,13 @@ function WorkingIndicator({ view, tool }: { view: AcpSnapshot; tool: string }) {
   }, [view.working]);
   const elapsed = view.turnDurationMs ?? Math.max(0, now - (view.turnStartedAt ?? now));
   const outcome = view.lastTurnStatus;
-  const label = outcome === 'failed' ? '意外终止' : outcome === 'cancelled' ? '已取消' : '已完成';
+  const label = outcome === 'waiting' ? '等待委派回报' : outcome === 'failed' ? '意外终止' : outcome === 'cancelled' ? '已取消' : '已完成';
   return (
     <div className="acp-working-indicator" data-state={view.working ? 'working' : outcome} role="status">
       {view.working ? (
         <>
           <span className="acp-working-indicator__status-dot" aria-hidden="true" />
-          <span className="acp-working-indicator__label">{tool} 正在工作中</span>
+          <span className="acp-working-indicator__label">{tool} {waitingForAcpAnswer(view) ? '等待你回答' : view.approvals?.length ? '等待审批' : '正在工作中'}</span>
         </>
       ) : <span>{tool} {label}，</span>}
       <small className="acp-turn-time" aria-live="off">本轮用时 {elapsedLabel(elapsed)}</small>
@@ -368,22 +440,35 @@ export function AcpWorkspace({
   reconnect,
   report,
   drafts,
-  provider,
+  state,
   inspect,
+  onEditPrompt,
 }: {
   visible: boolean;
   position: { acp?: number };
-  provider: Provider;
+  state: Snapshot;
   inspect: Inspect;
   record: TerminalRecord;
   reconnect: number;
   report: (text: string) => void;
   drafts: Map<string, ChatDraftEntry>;
+  onEditPrompt: (text: string) => void | Promise<void>;
 }) {
   const [view, setView] = useState<AcpSnapshot>();
   const [setup, setSetup] = useState<AcpEnvironment>();
   const [opening, setOpening] = useState(true);
   const [attempt, setAttempt] = useState(0);
+  const [clearedThrough, setClearedThrough] = useState<string>();
+  const [sessionAction, setSessionAction] = useState<'new' | 'export'>();
+  const [contentWidth, setContentWidth] = useAcpContentWidth();
+  const [showTurnNavigation, setShowTurnNavigation] = useState(false);
+  const [editingPrompt, setEditingPrompt] = useState<{ id: string; text: string }>();
+  const [savingEditPrompt, setSavingEditPrompt] = useState(false);
+  const entries = view?.entries ?? [];
+  const boundary = clearedThrough ? entries.findIndex(item => item.id === clearedThrough) : -1;
+  const visibleEntries = boundary < 0 ? entries : entries.slice(boundary + 1);
+  const userTurns = visibleEntries.filter(item => item.kind === 'user');
+  const pluginKey = selectionKey(state, { terminalId: record.id }, record.remoteCredentialRevision);
   const [entry] = useState(() => {
     const existing = drafts.get(record.id) ?? new ChatDraftEntry();
     drafts.set(record.id, existing);
@@ -401,6 +486,19 @@ export function AcpWorkspace({
     position.acp = undefined;
     if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
     setAtBottom(true);
+  }
+  async function runSessionAction(action: 'new' | 'export') {
+    setSessionAction(action);
+    try {
+      if (action === 'new') await window.yispace.call('terminal.acp.newChat', record.id);
+      else await window.yispace.call('terminal.acp.exportMarkdown', {
+        id: record.id, markdown: acpTranscriptMarkdown(record, visibleEntries),
+      });
+    } catch (error) {
+      report(String(error));
+    } finally {
+      setSessionAction(undefined);
+    }
   }
   function scrollToBottom() {
     const element = scroll.current;
@@ -423,7 +521,7 @@ export function AcpWorkspace({
         if (alive && version === revision)
           setView(
             (previous) =>
-              result ?? (previous && { ...previous, connected: false, working: false, queued: [], queuePaused: false }),
+              result ?? (previous && { ...previous, connected: false, working: false, approvals: [], queued: [], queuePaused: false }),
           );
       } catch (e) {
         if (!alive) return;
@@ -465,9 +563,56 @@ export function AcpWorkspace({
     if (visible && pinned.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
   }, [visible, view]);
   return (
-    <section className="acp-workspace" aria-label={workEngines[record.engine].name + ' ACP 工作区'}>
+    <section className="acp-workspace" data-content-width={contentWidth} aria-label={workEngines[record.engine].name + ' ACP 工作区'}>
       <div className="acp-transcript-wrap">
-        {opening && !view?.connected && !view?.entries.length && <ModeTransition to="acp" phase="connect" tool={workEngines[record.engine].name} />}
+        <AcpFloatingActions
+          sessionAction={sessionAction}
+          canClear={!!visibleEntries.length && !opening && !view?.working}
+          canExport={!!visibleEntries.length && !sessionAction}
+          contentWidth={contentWidth}
+          onNewChat={() => void runSessionAction('new')}
+          onClear={() => {
+            setClearedThrough(entries.at(-1)?.id);
+            followLatest();
+          }}
+          onExport={() => void runSessionAction('export')}
+          onContentWidthChange={setContentWidth}
+        />
+        {!!userTurns.length && (
+          <>
+            <button
+              className="acp-turn-nav-toggle"
+              aria-expanded={showTurnNavigation}
+              onClick={() => setShowTurnNavigation(value => !value)}
+            >
+              <ListChecks size={15} />
+              对话导航
+              <small>{userTurns.length}</small>
+            </button>
+            {showTurnNavigation && (
+              <nav className="acp-turn-nav" aria-label="对话回合导航">
+                <strong>跳转到输入</strong>
+                {userTurns.map((turn, index) => (
+                  <button
+                    key={turn.id}
+                    title={turn.createdAt ? new Date(turn.createdAt).toLocaleString() : undefined}
+                    onClick={() => {
+                      document.getElementById(`acp-message-${turn.id}`)?.scrollIntoView({
+                        block: 'center',
+                        behavior: 'smooth',
+                      });
+                      setShowTurnNavigation(false);
+                    }}
+                  >
+                    <small>{index + 1}</small>
+                    <span>{turn.text.replace(/\s+/g, ' ').trim() || '附件输入'}</span>
+                  </button>
+                ))}
+              </nav>
+            )}
+          </>
+        )}
+        {opening && !view?.connected && (!record.remoteEndpoint || !view?.entries.length) && <ModeTransition to="acp" phase="connect" tool={workEngines[record.engine].name} />}
         <div
           className="acp-transcript"
           ref={scroll}
@@ -480,17 +625,18 @@ export function AcpWorkspace({
           }}
         >
           <div className="acp-column" ref={column}>
-          {!view?.entries.length && (view?.connected || !opening) && (
+          {((!opening && !view?.connected && !record.remoteEndpoint) ||
+            (!visibleEntries.length && (view?.connected || !opening))) && (
             <div className="acp-welcome">
               <div className="mode-card-heading">
                 <EngineMark engine={record.engine} size={28} />
                 <AcpTag remote={!!record.remoteEndpoint} />
               </div>
-              <h2>{view?.connected ? '在这个工作区开始编程' : 'ACP 未连接'}</h2>
-              <p>{record.workspace}</p>
+              <h2>{view?.connected ? (boundary >= 0 ? '已清屏' : '在这个工作区开始编程') : 'ACP 未连接'}</h2>
+              <p>{boundary >= 0 ? '继续发送消息会沿用本次对话的上下文。' : record.workspace}</p>
             </div>
           )}
-          {messageBlocks(view?.entries ?? []).map((block) => {
+          {messageBlocks(visibleEntries).map((block) => {
             if ('error' in block) return (
               <p key={'error:' + block.promptId} role="alert" className="workbench-error acp-request-error">
                 {block.error}
@@ -510,8 +656,13 @@ export function AcpWorkspace({
               );
             }
             const entry = block.message;
+            const hasUnsupportedEditAttachments = !!entry.images?.length || entry.text.includes('📎 ');
             return entry.kind === 'assistant' ? (
-              <article key={entry.id} className="acp-answer">
+              <article
+                key={entry.id}
+                className="acp-answer"
+                title={entry.createdAt ? new Date(entry.createdAt).toLocaleString() : undefined}
+              >
                 <MessageMarkdown remarkPlugins={[remarkGfm]} components={{ pre: CopyableCode }}>
                   {entry.text}
                 </MessageMarkdown>
@@ -519,12 +670,86 @@ export function AcpWorkspace({
                 {block.copyable && <CopyButton value={entry.text} label="复制回答" />}
               </article>
             ) : (
-              <div key={entry.id} className="acp-user-message">
-                <div className="acp-user">{entry.text}{entryImages(record.id, entry)}</div>
+              <div
+                key={entry.id}
+                id={`acp-message-${entry.id}`}
+                className="acp-user-message"
+                title={entry.createdAt ? new Date(entry.createdAt).toLocaleString() : undefined}
+              >
+                {editingPrompt?.id === entry.id ? (
+                  <div className="acp-user-edit-form">
+                    <textarea
+                      autoFocus
+                      aria-label="编辑用户输入"
+                      disabled={savingEditPrompt}
+                      value={editingPrompt.text}
+                      onChange={event => setEditingPrompt({ ...editingPrompt, text: event.target.value })}
+                    />
+                    <p>修订内容会放入新会话，旧会话保留；新会话不会继承旧上下文。</p>
+                    <div>
+                      <button type="button" onClick={() => setEditingPrompt(undefined)}>取消</button>
+                      <button
+                        type="button"
+                        className="primary"
+                        disabled={savingEditPrompt || !editingPrompt.text.trim()}
+                        onClick={() => {
+                          setSavingEditPrompt(true);
+                          void Promise.resolve(onEditPrompt(editingPrompt.text))
+                            .then(() => setEditingPrompt(undefined))
+                            .catch(error => report(String(error)))
+                            .finally(() => setSavingEditPrompt(false));
+                        }}
+                      >
+                        {savingEditPrompt ? '正在打开' : '在新会话中继续'}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="acp-user-actions">
+                      {entry.createdAt && (
+                        <time dateTime={new Date(entry.createdAt).toISOString()}>
+                          {new Date(entry.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </time>
+                      )}
+                      <CopyButton value={entry.text} label="复制输入" />
+                      <button
+                        type="button"
+                        className="acp-user-edit-button"
+                        title={hasUnsupportedEditAttachments ? '包含附件的输入暂不支持编辑' : '编辑此输入并在新会话中继续'}
+                        aria-label="编辑此输入并在新会话中继续"
+                        disabled={!!view?.working || hasUnsupportedEditAttachments}
+                        onClick={() => setEditingPrompt({ id: entry.id, text: entry.text })}
+                      >
+                        <Pencil size={13} />
+                        <span>编辑</span>
+                      </button>
+                    </div>
+                    <div className="acp-user"><AcpUserContent text={entry.text} />{entryImages(record.id, entry)}</div>
+                  </>
+                )}
               </div>
             );
           })}
-          {view && (view.working || view.turnDurationMs !== undefined) && <WorkingIndicator view={view} tool={workEngines[record.engine].name} />}
+          {view?.questions?.map(form => (
+            <AcpQuestionCard key={form.id} sessionId={record.id} form={form} working={view.working} />
+          ))}
+          {view?.approvals?.map(request => (
+            <section className="acp-permission" key={request.id} aria-label="待审批操作">
+              <strong>{request.title}</strong>
+              {request.detail && <pre>{request.detail}</pre>}
+              <div>
+                {request.options.map(option => (
+                  <button key={option.optionId} type="button" onClick={() => {
+                    void window.yispace.call('terminal.acp.approve', {
+                      id: record.id, requestId: request.id, optionId: option.optionId,
+                    }).catch(error => report(String(error)));
+                  }}>{option.name}</button>
+                ))}
+              </div>
+            </section>
+          ))}
+          {view && (view.working || (visibleEntries.length > 0 && view.turnDurationMs !== undefined)) && <WorkingIndicator view={view} tool={workEngines[record.engine].name} />}
           {view?.error && (
             <p role="alert" className="workbench-error">
               {view.error}
@@ -553,10 +778,13 @@ export function AcpWorkspace({
       )}
       <div className="acp-compose acp-column">
         <AcpComposer
+          key={pluginKey}
+          pluginKey={pluginKey}
+          visible={visible}
           draftEntry={entry}
           record={record}
           view={view}
-          provider={provider}
+          state={state}
           report={report}
           sent={followLatest}
         />

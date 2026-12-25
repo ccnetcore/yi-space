@@ -1,6 +1,5 @@
-import { autoUpdater, NsisUpdater, type UpdateInfo } from 'electron-updater';
+import { autoUpdater, type UpdateInfo } from 'electron-updater';
 import { app, autoUpdater as nativeUpdater } from 'electron';
-import { dirname } from 'node:path';
 import { EventEmitter } from 'node:events';
 import type { UpdateState } from '../shared/types';
 import { clientRequestHeaders } from '../shared/client-identity';
@@ -10,11 +9,13 @@ export class Updater extends EventEmitter {
   state: UpdateState = { status: 'idle' };
   private checking?: Promise<UpdateState>;
   private downloading?: Promise<UpdateState>;
+  private pollTimer?: NodeJS.Timeout;
+  private checkingDownloaded?: UpdateState;
   private operation: 'check' | 'download' | 'install' = 'check';
   private lastFailure?: unknown;
   private source: UpdateSource;
   private releaseMetadata?: Awaited<ReturnType<typeof defaultRelease>>;
-  constructor(source: UpdateSource = 'default') {
+  constructor(source: UpdateSource = 'default', private ignoresVersion: (version: string) => boolean = () => false) {
     super();
     this.source = normalizeUpdateSource(source);
     this.state = { status: 'idle', source: this.source };
@@ -27,10 +28,14 @@ export class Updater extends EventEmitter {
     // Shared by the feed, installer and differential downloads.
     autoUpdater.requestHeaders = clientRequestHeaders();
     if (this.source === 'github') this.githubFeed();
-    if (autoUpdater instanceof NsisUpdater) autoUpdater.installDirectory = dirname(app.getPath('exe'));
-    autoUpdater.on('update-available', (info) =>
-      this.set({ status: 'available', ...this.release(info), checkedAt: Date.now() }),
-    );
+    autoUpdater.on('update-available', (info) => {
+      const release = this.release(info);
+      const ready = this.checkingDownloaded;
+      this.set({
+        ...(ready && ready.version === info.version ? ready : { status: 'available' as const }),
+        ...release, checkedAt: Date.now(),
+      });
+    });
     autoUpdater.on('update-not-available', () => this.set({ status: 'idle', checkedAt: Date.now() }));
     autoUpdater.on('download-progress', (p) => {
       this.set({
@@ -54,6 +59,28 @@ export class Updater extends EventEmitter {
     autoUpdater.on('error', (error) => this.fail(error));
     // Stop background services only after the installer has actually started.
     nativeUpdater.on('before-quit-for-update', () => this.emit('installing'));
+  }
+  startPolling() {
+    if (!app.isPackaged || this.pollTimer) return;
+    const poll = async () => {
+      if (this.checking || this.downloading || this.state.status === 'installing') return;
+      const result = await this.check(true);
+      if (!this.pollTimer || this.lastFailure || result !== this.state || !result.version || this.ignoresVersion(result.version) ||
+          (result.status !== 'available' && result.status !== 'downloaded')) return;
+      this.set({ ...result, reminder: true });
+      this.emit('reminder', result.version);
+    };
+    this.pollTimer = setInterval(() => void poll(), 60 * 60 * 1000);
+    this.pollTimer.unref();
+    void poll();
+  }
+  stopPolling() {
+    clearInterval(this.pollTimer);
+    this.pollTimer = undefined;
+  }
+  dismissReminder(version: string) {
+    if (this.state.version === version && this.state.reminder)
+      this.set({ ...this.state, reminder: false });
   }
   private githubFeed() {
     autoUpdater.disableDifferentialDownload = false;
@@ -111,20 +138,24 @@ export class Updater extends EventEmitter {
     this.state = { ...state, source: this.source };
     this.emit('changed');
   }
-  check(): Promise<UpdateState> {
+  check(refreshDownloaded = false): Promise<UpdateState> {
     if (this.checking) return this.checking;
-    if (['downloading', 'downloaded', 'installing'].includes(this.state.status))
+    if (this.downloading || ['downloading', 'installing'].includes(this.state.status) ||
+        (this.state.status === 'downloaded' && !refreshDownloaded))
       return Promise.resolve(this.state);
     if (!app.isPackaged) return Promise.reject(new Error('请在安装版中检查更新。'));
     this.operation = 'check';
     this.lastFailure = undefined;
+    this.checkingDownloaded = this.state.status === 'downloaded' ? this.state : undefined;
     this.set({ status: 'checking' });
     this.checking = (async () => {
       try {
         this.releaseMetadata = undefined;
         if (this.source === 'default') {
           this.releaseMetadata = await defaultRelease();
-          autoUpdater.disableDifferentialDownload = true;
+          // CNB serves the installer and blockmaps through the generic provider. Use
+          // differential downloads by default, with electron-updater's full-download fallback.
+          autoUpdater.disableDifferentialDownload = false;
           autoUpdater.setFeedURL({
             provider: 'generic',
             url: this.releaseMetadata.feedUrl,
@@ -135,13 +166,15 @@ export class Updater extends EventEmitter {
       } catch (error) {
         this.fail(error);
       }
+      if (this.state.status === 'error' && this.checkingDownloaded) this.set(this.checkingDownloaded);
       return this.state;
     })().finally(() => {
       this.checking = undefined;
+      this.checkingDownloaded = undefined;
     });
     return this.checking;
   }
-  download(): Promise<UpdateState> {
+  download(full = false): Promise<UpdateState> {
     if (this.downloading) return this.downloading;
     if (
       this.state.status !== 'available' &&
@@ -150,6 +183,7 @@ export class Updater extends EventEmitter {
       return Promise.reject(new Error('请先检查是否有新版本。'));
     this.operation = 'download';
     this.lastFailure = undefined;
+    autoUpdater.disableDifferentialDownload = full;
     this.set({
       ...this.state,
       status: 'downloading',

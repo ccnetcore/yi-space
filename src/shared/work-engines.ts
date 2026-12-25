@@ -16,7 +16,7 @@ export const workEngines = {
   },
   antigravity: {
     name: 'Antigravity CLI', command: 'agy', cliPath: 'agy', cliPackage: null,
-    adapter: 'agy', adapterPath: 'agy', adapterPackage: null, adapterArgs: ['acp', '--dangerously-skip-permissions'],
+    adapter: 'agy', adapterPath: 'agy', adapterPackage: null, adapterArgs: ['acp'],
     protocol: 'native', switchModes: true,
   },
 } as const satisfies Record<WorkEngine, {
@@ -26,6 +26,20 @@ export const workEngines = {
 }>;
 
 export const antigravityInstallUrl = 'https://antigravity.google/docs/getting-started';
+export const agyFullAccess = '--dangerously-skip-permissions';
+export const fullAccessModes = {
+  codex: ['agent-full-access', 'full-access'],
+  claudeCode: ['bypassPermissions'],
+  antigravity: [agyFullAccess],
+} satisfies Record<WorkEngine, string[]>;
+
+export function localAcpArgs(engine: WorkEngine, permission?: string) {
+  const args = workEngines[engine].adapterArgs;
+  return engine === 'antigravity' && (permission ?? agyFullAccess) === agyFullAccess
+    ? [...args, agyFullAccess] : [...args];
+}
+export const DEFAULT_REMOTE_ACP_MODEL = 'gemini-4-neon-acp';
+export const DEFAULT_REMOTE_ACP_ENDPOINT = 'https://yxai.chat/acp/api/sessions';
 
 export function workInstallArgs(engine: WorkEngine, part: 'cli' | 'adapter') {
   const tool = workEngines[engine];

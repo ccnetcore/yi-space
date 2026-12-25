@@ -24,14 +24,14 @@ test('fresh install, drafts, groups, memory, security and restart persistence', 
     await page.evaluate(() => ({ node: typeof (window as any).require, bridge: typeof window.yispace.call })),
   ).toEqual({ node: 'undefined', bridge: 'function' });
   await page.getByRole('button', { name: '使用 API Key 登录', exact: true }).click();
-  await expect(page.getByLabel('默认模型', { exact: true })).toHaveValue('gpt-6.2-sol');
+  await expect(page.getByLabel('默认模型', { exact: true })).toHaveValue('gpt-6.3-astra');
   await page.getByText('跳过登录，直接进入').click();
   await page.getByRole('button', { name: '通讯录', exact: true }).click();
   await page.getByRole('button', { name: '添加 AI 联系人', exact: true }).click();
   await page.getByLabel('联系人姓名').fill('小意');
   await page.getByLabel('人格指令').fill('表达清楚，擅长整理资料');
   await page.getByRole('button', { name: '保存联系人' }).click();
-  await page.getByRole('button', { name: /小意.*gpt-6.2-sol/ }).click();
+  await page.getByRole('button', { name: /小意.*gpt-6.3-astra/ }).click();
   await page.getByRole('button', { name: '发消息', exact: true }).click();
   await page.getByLabel('消息输入').fill('没有凭据时不能假装收到回复');
   await page.getByRole('button', { name: '发送', exact: true }).click();
@@ -126,13 +126,14 @@ test('fresh install, drafts, groups, memory, security and restart persistence', 
   await expect(page.getByRole('listbox', { name: '提及成员' })).toBeVisible();
   await expect(page.getByRole('option', { name: '阿橙' })).toBeVisible();
   await composer.press('Enter');
-  await expect(page.locator('.mention-chips')).toContainText('@阿橙');
-  await expect(composer).toHaveValue('你好');
+  await expect(page.locator('.mention-chips')).toHaveCount(0);
+  await expect(page.locator('.chat-mention-backdrop mark')).toHaveText('@阿橙');
+  await expect(composer).toHaveValue('你好@阿橙');
   await composer.fill('@');
   await page.screenshot({ path: 'docs/verification/group-mentions.png' });
   await page.getByRole('option', { name: '所有人' }).click();
-  await expect(page.locator('.mention-chips')).toContainText('@所有人');
-  await page.locator('.mention-chips button').filter({ hasText: '@阿橙' }).click();
+  await expect(composer).toHaveValue('@所有人');
+  await expect(page.locator('.chat-mention-backdrop mark')).toHaveText('@所有人');
   await composer.fill('@不存在');
   await expect(page.getByText('没有匹配的群成员')).toBeVisible();
   await composer.press('Escape');
@@ -150,7 +151,7 @@ test('fresh install, drafts, groups, memory, security and restart persistence', 
   await expect(page.getByRole('option', { name: '小意' })).toBeVisible();
   await composer.press('Escape');
   await composer.fill('');
-  await page.locator('.mention-chips button').click();
+  await expect(page.locator('.chat-mention-backdrop')).toHaveCount(0);
   // Both dividers support pointer dragging, bounds and persistence.
   for (const [label, dx, dy] of [
     ['调整对话列表宽度', 55, 0],
@@ -209,9 +210,10 @@ test('fresh install, drafts, groups, memory, security and restart persistence', 
   await page.getByRole('button', { name: '关闭成员面板' }).click();
   await composer.fill('@');
   await page.getByRole('option', { name: '所有人' }).click();
-  await composer.fill('请各位讨论公告');
+  await composer.press('End');
+  await page.keyboard.insertText('请各位讨论公告');
   await page.getByRole('button', { name: '发送', exact: true }).click();
-  await expect(page.locator('.message-mentions')).toContainText('@所有人');
+  await expect(page.locator('.chat-inline-mention')).toContainText('@所有人');
   const sent = await page.evaluate(() => window.yispace.call<any>('snapshot'));
   expect(sent.messages.at(-1)).toMatchObject({ senderName: '小陈', mentions: ['all'] });
   expect(sent.deliveries).toHaveLength(2);

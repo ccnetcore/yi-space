@@ -40,6 +40,7 @@ test('real Electron → scheduler → Codex → local protocol fixture → deliv
       const call =
         count === 1
           ? {
+              namespace: 'mcp__chat',
               name: 'yibot_action',
               arguments: JSON.stringify({
                 action: 'request_plan_approval',
@@ -56,6 +57,7 @@ test('real Electron → scheduler → Codex → local protocol fixture → deliv
                 }),
               }
             : {
+                namespace: 'mcp__chat',
                 name: 'yibot_action',
                 arguments: JSON.stringify({
                   action: 'report_result',

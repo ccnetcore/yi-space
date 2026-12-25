@@ -16,9 +16,11 @@ test('imports a local Codex conversation through the UI into a new group with it
   });
   store.close();
   const bootstrap = join(fixture.root, 'app.cjs');
+  const replacement = join(fixture.root, '新工作区');
+  mkdirSync(replacement);
   writeFileSync(
     bootstrap,
-    `const {app,dialog}=require('electron');app.setAsDefaultProtocolClient=()=>false;dialog.showOpenDialog=async()=>({canceled:false,filePaths:[${JSON.stringify(fixture.workspace)}]});require(${JSON.stringify(resolve('dist/main/index.js'))});`,
+    `const {app,dialog}=require('electron');app.setAsDefaultProtocolClient=()=>false;dialog.showOpenDialog=async()=>({canceled:false,filePaths:[${JSON.stringify(replacement)}]});require(${JSON.stringify(resolve('dist/main/index.js'))});`,
   );
   const env: NodeJS.ProcessEnv = { ...process.env, CODEX_HOME: fixture.home, YISPACE_DATA_DIR: data };
   delete env.ELECTRON_RUN_AS_NODE;
@@ -79,6 +81,7 @@ test('imports a local Codex conversation through the UI into a new group with it
     await expect(page.locator('.conversation-workspace')).toContainText(fixture.workspace);
     await page.getByRole('button', { name: '更换工作空间' }).click();
     await expect.poll(async () => (await snapshot()).messages.at(-1)?.text).toContain('工作目录已修改');
+    await expect(page.locator('.conversation-workspace')).toContainText(replacement);
   } finally {
     await app.close();
     await fixture.close();

@@ -3,6 +3,21 @@ import { liveStatuses } from '../shared/types';
 import { randomUUID } from 'node:crypto';
 import { MAX_PINNED_CONVERSATIONS } from '../shared/conversation-list';
 
+export function directConversation(state: AppState, agentId: string) {
+  const agent = state.agents.find(item => item.id === agentId && !item.deleted);
+  if (!agent) throw new Error('联系人不存在');
+  const direct = state.conversations.filter(chat => chat.kind === 'direct' && chat.members[0] === agentId && !chat.scheduleId);
+  const existing = direct.filter(chat => !chat.archivedAt).sort((left, right) => right.createdAt - left.createdAt)[0];
+  if (existing) return existing;
+  if (direct.length) throw new Error('会话已归档，请在设置 → 数据管理 → 归档数据中恢复');
+  const chat: Conversation = {
+    id: randomUUID(), kind: 'direct', name: agent.name, avatar: agent.avatar,
+    members: [agent.id], leaderId: agent.id, createdAt: Date.now(), updatedAt: Date.now(), readSeq: 0,
+  };
+  state.conversations.push(chat);
+  return chat;
+}
+
 export function pinConversation(s: AppState, id: string, pinned: boolean) {
   const c = s.conversations.find((c) => c.id === id && !c.archivedAt);
   if (!c) throw new Error('会话不存在或已归档');
@@ -100,8 +115,10 @@ function newFromConversation(s: AppState, old: Conversation, name: string): Conv
     remark: old.remark,
     nickname: old.nickname,
     workspace: old.workspace,
+    additionalWorkspaces: old.additionalWorkspaces?.slice(),
     muted: old.muted,
     foldToolCalls: old.foldToolCalls,
+    autoRelayLimit: old.autoRelayLimit,
     modelOverride: old.modelOverride,
     scheduleId: old.scheduleId,
     createdAt: now,

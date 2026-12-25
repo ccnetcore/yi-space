@@ -2,7 +2,7 @@ import type { WorkEngine } from '../shared/work-engines';
 
 // OpenAI mark from @lobehub/icons-static-svg, as used by Octopus (MIT).
 export function AcpTag({remote = false}: {remote?:boolean}) {
-  return <small className="acp-tag">{remote ? '远程ACP' : 'ACP'}</small>;
+  return <small className="acp-tag">{remote ? 'ACP api' : 'ACP'}</small>;
 }
 
 export function CodexMark({ size = 18 }: { size?: number }) {

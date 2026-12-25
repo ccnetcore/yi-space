@@ -1,5 +1,5 @@
-import { createElement, Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { CheckCircle2, Download, ExternalLink, LoaderCircle, RefreshCw, Sparkles } from 'lucide-react';
+import { createElement, Fragment, useMemo, useState, type ReactNode } from 'react';
+import { ArrowRight, CheckCircle2, ChevronRight, Download, ExternalLink, LoaderCircle, RefreshCw, Sparkles } from 'lucide-react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { MessageLink } from './message-link';
@@ -127,7 +127,7 @@ export function UpdatePanel({
   const ready = update.status === 'downloaded';
   const source = update.source ?? 'default';
   const title = {
-    idle: update.checkedAt ? '当前已是最新版本' : '启动时自动检查更新',
+    idle: update.checkedAt ? '当前已是最新版本' : '启动时及每小时自动检查更新',
     checking: '正在检查更新…',
     available: '发现新版本',
     downloading: '正在下载更新',
@@ -221,7 +221,7 @@ export function UpdatePanel({
       {(update.status === 'downloading' || ready) && (
         <div className="update-progress" aria-label="更新下载进度">
           <div className="update-progress-label" aria-live="polite">
-            <span>{ready ? '下载完成，已通过校验' : percent >= 100 ? '正在校验安装包…' : '正在下载'}</span>
+            <span>{ready ? '已通过校验，安装时需要管理员授权' : percent >= 100 ? '正在校验安装包…' : '正在下载'}</span>
             <strong>{percent.toFixed(1)}%</strong>
           </div>
           <progress aria-label="下载进度" value={percent} max={100} />
@@ -250,11 +250,20 @@ export function UpdatePanel({
           <button onClick={onClose}>{update.status === 'downloading' ? '后台下载' : '稍后再说'}</button>
         )}
         {download ? (
-          <button className="primary" disabled={busy} onClick={() => void action('update.download')}>
-            <Download size={16} />
-            {update.status === 'error' ? '重新下载' : '下载更新'}
-            {!!update.total && <span className="update-download-size">{fileSize(update.total)}</span>}
-          </button>
+          <>
+            <button
+              title="跳过增量下载，直接下载完整安装包"
+              disabled={busy}
+              onClick={() => void action('update.download.full')}
+            >
+              全量下载
+              {!!update.total && <span className="update-download-size">{fileSize(update.total)}</span>}
+            </button>
+            <button className="primary" disabled={busy} onClick={() => void action('update.download')}>
+              <Download size={16} />
+              {update.status === 'error' ? '重试增量下载' : '增量下载'}
+            </button>
+          </>
         ) : ready ? (
           <button className="primary" disabled={busy} onClick={() => void action('update.install')}>
             <RefreshCw size={16} />
@@ -270,9 +279,11 @@ export function UpdatePanel({
       <p className="update-footnote">
         {ready
           ? '如有任务或终端仍在运行，可在安装时选择停止并立即更新。'
-          : update.version
-            ? '可继续使用应用，下载完成后再安装。'
-            : '发现新版本时会提醒你。'}
+          : download
+            ? '默认尝试增量下载，失败时会自动改为全量下载。'
+            : update.version
+              ? '可继续使用应用，下载完成后再安装。'
+              : '发现新版本时会提醒你。'}
       </p>
     </div>
   );
@@ -287,17 +298,141 @@ export function UpdateNotice({
   currentVersion: string;
   act: Act;
 }) {
-  const announced = useRef(new Set<string>());
-  const [open, setOpen] = useState(false);
-  useEffect(() => {
-    if (update.status !== 'available' || !update.version || announced.current.has(update.version)) return;
-    announced.current.add(update.version);
-    setOpen(true);
-  }, [update.status, update.version]);
-  if (!open) return null;
+  const [details, setDetails] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  if (details) {
+    const close = () => {
+      setDetails(false);
+      if (update.reminder && update.version) void act('update.later', update.version);
+    };
+    return (
+      <Modal title="YiSpace 更新" className="update-modal" onClose={close}>
+        <UpdatePanel update={update} currentVersion={currentVersion} act={act} onClose={close} />
+      </Modal>
+    );
+  }
+  if (!update.reminder || !update.version || update.status === 'installing') return null;
+  const downloading = update.status === 'downloading';
+  const ready = update.status === 'downloaded';
+  const install = async () => {
+    if (updating) return;
+    setUpdating(true);
+    try {
+      await act('update.now', update.version);
+    } finally {
+      setUpdating(false);
+    }
+  };
+  const percent = Math.max(0, Math.min(100, update.percent ?? 0));
   return (
-    <Modal title="YiSpace 更新" className="update-modal" onClose={() => setOpen(false)}>
-      <UpdatePanel update={update} currentVersion={currentVersion} act={act} onClose={() => setOpen(false)} />
-    </Modal>
+    <aside
+      className={`update-reminder${downloading ? ' is-downloading' : ready ? ' is-ready' : update.error ? ' is-error' : ''}`}
+      aria-label="新版本提醒"
+    >
+      <div className="update-reminder-head">
+        <div
+          className={`update-reminder-icon${ready ? ' is-ready' : downloading ? ' is-downloading' : ''}`}
+          aria-hidden="true"
+        >
+          {downloading ? (
+            <LoaderCircle className="update-spinner" size={16} />
+          ) : ready ? (
+            <CheckCircle2 size={16} />
+          ) : (
+            <Sparkles size={16} />
+          )}
+        </div>
+        <div className="update-reminder-meta">
+          <div className="update-reminder-title-row">
+            <strong aria-live="polite">
+              {downloading ? '正在下载更新' : ready ? '更新已准备好' : 'YiSpace 有新版本'}
+            </strong>
+            <button type="button" className="update-reminder-details" onClick={() => setDetails(true)}>
+              更新内容
+              <ChevronRight size={12} aria-hidden="true" />
+            </button>
+          </div>
+          <p className="update-reminder-version">
+            <span>当前 v{currentVersion}</span>
+            <ArrowRight size={11} aria-hidden="true" />
+            <span className="update-reminder-badge">v{update.version}</span>
+          </p>
+        </div>
+      </div>
+      {downloading && (
+        <div className="update-reminder-progress">
+          <div className="update-reminder-progress-meta">
+            <span>
+              {percent >= 100
+                ? '正在校验安装包…'
+                : update.bytesPerSecond
+                  ? `${fileSize(update.transferred ?? 0)}${update.total ? ` / ${fileSize(update.total)}` : ''} · ${fileSize(update.bytesPerSecond)}/s`
+                  : updating
+                    ? '下载并校验后将安装并重启'
+                    : '正在准备下载…'}
+            </span>
+            <strong>{percent.toFixed(1)}%</strong>
+          </div>
+          <progress aria-label="更新下载进度" max={100} value={percent} />
+        </div>
+      )}
+      {update.error && (
+        <p role="alert" className="update-reminder-error">
+          {update.error}
+        </p>
+      )}
+      <div className="update-reminder-actions">
+        {downloading ? (
+          <>
+            <span className="update-reminder-hint">
+              {updating ? '完成后自动安装重启' : '可切换后台继续下载'}
+            </span>
+            <button
+              type="button"
+              className="update-reminder-btn"
+              onClick={() => void act('update.later', update.version)}
+            >
+              隐藏进度
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="update-reminder-link"
+              disabled={updating}
+              onClick={() => void act('update.ignore', update.version)}
+            >
+              该版本不再提示
+            </button>
+            <div className="update-reminder-primary-group">
+              <button
+                type="button"
+                className="update-reminder-btn"
+                disabled={updating}
+                onClick={() => void act('update.later', update.version)}
+              >
+                暂不更新
+              </button>
+              <button
+                type="button"
+                className="update-reminder-btn primary"
+                disabled={updating}
+                onClick={() => void install()}
+              >
+                {updating ? (
+                  <LoaderCircle className="update-spinner" size={13} aria-hidden="true" />
+                ) : ready ? (
+                  <RefreshCw size={13} aria-hidden="true" />
+                ) : (
+                  <Download size={13} aria-hidden="true" />
+                )}
+                立即更新
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </aside>
   );
 }

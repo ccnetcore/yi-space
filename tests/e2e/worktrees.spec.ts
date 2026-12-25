@@ -1,0 +1,94 @@
+import { expect, test } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import type { Snapshot } from '../../src/shared/types';
+import { launchTestElectron } from './launch-electron';
+import { createProject, projectChoice } from './terminal-project-helpers';
+
+test('terminal and desktop ACP use sibling worktrees and recognize projects opened in existing worktrees', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'YiSpace worktree UI '));
+  const repo = join(root, '本地项目');
+  const existing = join(root, '外部工作树');
+  mkdirSync(repo);
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
+  git('init', '-q');
+  const hooks = join(repo, '.git', 'hooks');
+  git('config', 'core.hooksPath', hooks);
+  writeFileSync(join(repo, 'source.txt'), 'committed');
+  git('add', '.');
+  git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+  git('worktree', 'add', '-q', '--detach', existing);
+  // Keep the first checkout in progress long enough to observe the dialog before any session opens.
+  writeFileSync(join(hooks, 'post-checkout'), '#!/bin/sh\nif test "$(git branch --show-current)" = yispace/feature; then sleep 2; fi\n', { mode: 0o755 });
+  git('branch', 'yispace/2');
+  mkdirSync(repo + '-1');
+  writeFileSync(join(repo, 'local-only.txt'), 'main workspace');
+  const env = { ...process.env, YISPACE_DATA_DIR: join(root, 'data'), CODEX_HOME: join(root, 'codex') } as Record<string, string>;
+  delete env.ELECTRON_RUN_AS_NODE;
+  const executablePath = process.env.YISPACE_TEST_EXECUTABLE;
+  const app = await launchTestElectron({ executablePath, args: executablePath ? [] : [resolve('.')], env });
+  try {
+    const page = await app.firstWindow();
+    await page.getByText('跳过登录，直接进入').click();
+    await page.getByTitle('终端与桌面端', { exact: true }).click();
+    await createProject(page, '主项目', repo);
+    await page.getByRole('button', { name: '在主项目中新增' }).click();
+    const dialog = page.getByRole('dialog', { name: '新增会话 · 主项目' });
+    await expect(dialog.getByRole('button', { name: '同项目', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await dialog.getByRole('button', { name: 'Worktree', exact: true }).click();
+    const input = dialog.getByLabel('Worktree 名称');
+    await expect(input).toHaveValue('3');
+    const launch = dialog.getByRole('button', { name: '启动', exact: true });
+    const launchGroup = dialog.getByRole('group', { name: '启动方式', exact: true });
+    const initialBox = await dialog.boundingBox();
+    await expect(launchGroup.getByRole('button', { name: /^桌面端/ })).toHaveAttribute('aria-pressed', 'true');
+    await launchGroup.getByRole('button', { name: /^终端/ }).hover();
+    await launchGroup.getByRole('button', { name: /^旧会话恢复/ }).hover();
+    await dialog.getByRole('group', { name: '远程模式', exact: true }).getByRole('button', { name: /Antigravity Cli/ }).hover();
+    expect((await dialog.boundingBox())?.height).toBeCloseTo(initialBox!.height, 0);
+    await input.fill('1');
+    await expect(dialog.getByRole('alert')).toContainText('路径已被占用');
+    await expect(launch).toBeDisabled();
+    await input.fill('2');
+    await expect(dialog.getByRole('alert')).toContainText('分支 yispace/2');
+    await input.fill('feature');
+    await expect(dialog.getByText(repo + '-feature', { exact: true })).toBeVisible();
+    expect((await dialog.boundingBox())?.height).toBeCloseTo(initialBox!.height, 0);
+    await dialog.getByRole('group', { name: '本地模式', exact: true }).getByRole('button', { name: 'Codex Cli', exact: true }).click();
+    await launchGroup.getByRole('button', { name: /^终端/ }).click();
+    await launch.click();
+    await expect(dialog.getByRole('status')).toContainText('正在创建 Worktree');
+    await expect(dialog.getByRole('progressbar')).toBeVisible();
+    expect(await page.evaluate(async () => (await window.yispace.call<Snapshot>('snapshot')).terminals.length)).toBe(0);
+    const filePath = page.locator('.terminal-workspace-path');
+    await expect(filePath).toContainText(repo + '-feature');
+    await expect(filePath.getByRole('img', { name: 'Git Worktree' })).toBeVisible();
+    await expect(page.locator('.project-session.selected .worktree-tag')).toBeVisible();
+    await expect(page.locator('.tree-scroll')).toContainText('source.txt');
+    await expect(page.locator('.tree-scroll')).not.toContainText('local-only.txt');
+
+    await page.getByRole('button', { name: '在主项目中新增' }).click();
+    await dialog.getByRole('button', { name: 'Worktree', exact: true }).click();
+    await dialog.getByRole('group', { name: '本地模式', exact: true }).getByRole('button', { name: 'Codex Cli', exact: true }).click();
+    await expect(dialog.getByRole('group', { name: '启动方式', exact: true }).getByRole('button', { name: /^桌面端/ })).toHaveAttribute('aria-pressed', 'true');
+    await dialog.getByRole('button', { name: '启动', exact: true }).click();
+    await expect(filePath).toContainText(repo + '-3');
+    await expect(page.locator('.project-session.selected .worktree-tag + .acp-tag')).toHaveText('ACP');
+    const tagBox = await page.locator('.project-session.selected .worktree-tag').boundingBox();
+    expect(tagBox?.width).toBeLessThanOrEqual(20);
+    expect(tagBox?.height).toBeLessThanOrEqual(18);
+    const state = await page.evaluate(() => window.yispace.call<Snapshot>('snapshot'));
+    expect(state.terminals.map(t => t.projectId)).toEqual([state.terminalProjects[0].id, state.terminalProjects[0].id]);
+    expect(state.terminals.map(t => t.name)).toEqual(['本地项目-feature', '本地项目-3']);
+
+    await createProject(page, '已有工作树', existing);
+    await projectChoice(page, '已有工作树', '终端');
+    await expect(filePath).toContainText(existing);
+    await expect(filePath.getByRole('img', { name: 'Git Worktree' })).toBeVisible();
+    await expect(page.locator('.project-session.selected .worktree-tag')).toBeVisible();
+  } finally {
+    await app.close();
+  }
+});

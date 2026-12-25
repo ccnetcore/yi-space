@@ -1,7 +1,10 @@
+import { acpErrorFields, type AcpLog } from './acp-diagnostics';
 import type { ContentBlock, PromptResponse, SessionUpdate } from '@agentclientprotocol/sdk';
 import { z } from 'zod';
 import { clientRequestHeaders } from '../shared/client-identity';
-import { executeLocalTool, LOCAL_TOOL_DEFINITIONS } from './remote-work-tools.mjs';
+import type { RemotePermission } from '../shared/workbench';
+import { executeLocalTool, toolsForPermission } from './remote-work-tools.mjs';
+import { readTokenUsage, type ReportableTokenUsage } from './yxai-usage-report';
 
 const toolCall = z.object({
   id: z.string().min(1).max(160),
@@ -15,6 +18,26 @@ const sessionInfo = modelState.extend({
   historyStorage: z.literal('client'),
   images: z.boolean().default(false),
 });
+function mergeRoundUsage(previous: ReportableTokenUsage | undefined, data: unknown) {
+  const next = readTokenUsage(data);
+  if (!next) return previous;
+  if (!previous) return next;
+  const merged = { ...previous, ...next };
+  if (previous.totalTokens && !next.totalTokens) {
+    const base = (previous.inputTokens ?? 0) + (previous.outputTokens ?? 0);
+    const cache = (previous.cachedReadTokens ?? 0) + (previous.cachedWriteTokens ?? 0);
+    const separateCache = cache > 0 && previous.totalTokens === base + cache;
+    let total = previous.totalTokens;
+    for (const field of ['inputTokens', 'outputTokens', 'cachedReadTokens', 'cachedWriteTokens'] as const) {
+      if (previous[field] === undefined || next[field] === undefined) continue;
+      if (field.startsWith('cached') && !separateCache) continue;
+      total += next[field] - previous[field];
+    }
+    merged.totalTokens = Math.max((merged.inputTokens ?? 0) + (merged.outputTokens ?? 0), total);
+  }
+  return merged;
+}
+
 class RemoteRequestError extends Error {
   constructor(
     readonly status: number,
@@ -38,7 +61,7 @@ export function remoteEndpoint(value: string) {
     url.hash ||
     url.pathname === '/'
   )
-    throw new Error('请输入包含会话路径的 HTTP(S) 地址，例如 http://127.0.0.1:8787/api/sessions');
+    throw new Error('请输入包含会话路径的 HTTP(S) 地址，例如 http://127.0.0.1:8787/acp/api/sessions');
   return url.href.replace(/\/+$/, '');
 }
 
@@ -77,14 +100,24 @@ async function* readEvents(stream: ReadableStream<Uint8Array>) {
 export class RemoteWorkAcp {
   private id?: string;
   private active?: AbortController;
+  private sessionPermission?: RemotePermission;
   private needsContext = true;
   constructor(
     private endpoint: string,
     private apiKey: string,
     private workspace: string,
     private runtime: string,
+    private currentModelId: string,
+    private permission: () => RemotePermission,
+    private log?: AcpLog,
   ) {}
+  get modelId() {
+    return this.currentModelId;
+  }
   private async request(path: string, body?: unknown, signal = AbortSignal.timeout(45000), method = 'POST') {
+    const action = path.split('/')[2] || (method === 'DELETE' ? 'close' : 'open');
+    const started = Date.now();
+    const fields = () => ({ action, sessionId: this.id, elapsedMs: Date.now() - started });
     const res = await fetch(this.endpoint + path, {
       method,
       redirect: 'error',
@@ -94,34 +127,60 @@ export class RemoteWorkAcp {
       }),
       body: body === undefined ? undefined : JSON.stringify(body),
       signal,
+    }).catch(error => {
+      this.log?.('http_error', { ...fields(), aborted: signal.aborted, ...acpErrorFields(error) });
+      throw error;
     });
     if (!res.ok) {
       const error = await res.json().catch(() => ({}));
+      this.log?.('http_error', { ...fields(), status: res.status, ...acpErrorFields(error?.error?.message ?? error?.error) });
       throw new RemoteRequestError(
         res.status,
         res.status === 401
           ? 'API Key 无效，请检查此远程服务的密钥'
-          : String(error?.error ?? '远程 ACP 请求失败') + ' (HTTP ' + res.status + ')',
+          : String(error?.error?.message ?? error?.error ?? '远程 ACP 请求失败') + ' (HTTP ' + res.status + ')',
       );
     }
     return res;
   }
   async open() {
+    const permission = this.permission();
     const res = await this.request('', {
-      clientEnv: { os: process.platform, shell: 'powershell', cwd: this.workspace },
-      tools: LOCAL_TOOL_DEFINITIONS,
+      modelId: this.currentModelId,
+      clientEnv: { os: process.platform, shell: process.platform === 'win32' ? 'powershell' : 'sh', cwd: this.workspace },
+      tools: toolsForPermission(permission),
     });
     const data = await res.json();
     if (data.historyStorage !== 'client') throw new Error('请将远程 ACP 服务端更新到支持本地聊天记录的版本。');
     const info = sessionInfo.parse(data);
+    const modelId = this.currentModelId;
+    if ((info.currentModelId || info.models.length) && info.currentModelId !== modelId) {
+      // Some self-hosted servers apply the model only through /model after creation.
+      try {
+        const applied = await this.request('/' + info.sessionId + '/model', { modelId });
+        const state = modelState.parse(await applied.json());
+        if (state.currentModelId !== modelId) throw new Error('远程 ACP 未恢复此前使用的模型 ' + modelId);
+        Object.assign(info, state);
+      } catch (error) {
+        await this.request('/' + info.sessionId, undefined, AbortSignal.timeout(3000), 'DELETE')
+          .then(r => r.body?.cancel()).catch(() => {});
+        throw error;
+      }
+    }
+    this.sessionPermission = permission;
     this.id = info.sessionId;
+    this.log?.('remote_opened', { sessionId: this.id }, 'info');
+    this.currentModelId = info.currentModelId ?? modelId;
     this.needsContext = true;
     return info;
   }
   async configure(modelId: string) {
-    return modelState.parse(
+    const state = modelState.parse(
       await (await this.sessionRequest('model', { modelId }, AbortSignal.timeout(45000))).json(),
     );
+    if (state.currentModelId !== modelId) throw new Error('远程 ACP 未切换至所选模型 ' + modelId);
+    this.currentModelId = modelId;
+    return state;
   }
   private async sessionRequest(action: string, body: object, signal: AbortSignal, context?: () => {role:string;text:string}[]) {
     const send = () => this.request('/' + this.id + '/' + action,
@@ -153,7 +212,12 @@ export class RemoteWorkAcp {
         .catch(() => {});
     this.id = undefined;
   }
-  async prompt(blocks: ContentBlock[], update: (event: SessionUpdate) => void, context = (): {role:string;text:string}[] => []): Promise<PromptResponse> {
+  async prompt(
+    blocks: ContentBlock[],
+    update: (event: SessionUpdate) => void,
+    context = (): {role:string;text:string}[] => [],
+    onUsage?: (usage: ReportableTokenUsage) => void,
+  ): Promise<PromptResponse> {
     const turn = new AbortController();
     this.active = turn;
     const images = blocks.filter((b) => b.type === 'image').map(({ mimeType, data }) => ({ mimeType, data }));
@@ -166,37 +230,60 @@ export class RemoteWorkAcp {
       includeWire: false,
     };
     const seen = new Set<string>();
+    let stage = 'prepare';
+    let events = 0;
+    const started = Date.now();
     try {
+      if (!this.id || this.sessionPermission !== this.permission()) {
+        await this.close();
+        turn.signal.throwIfAborted();
+        await this.open();
+        turn.signal.throwIfAborted();
+      }
       for (let round = 0; round < 40; round++) {
+        stage = 'request';
         const response = await this.sessionRequest('turn', body, turn.signal, round === 0 ? context : undefined);
         this.needsContext = false;
+        stage = 'stream';
         if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream'))
           throw new Error('远程 ACP 未返回事件流');
         const calls = new Map<string, z.infer<typeof toolCall>>();
         let stop: PromptResponse['stopReason'] | undefined;
-        for await (const { event, data } of readEvents(response.body)) {
-          if (event === 'message' || event === 'thought')
-            update({
-              sessionUpdate: event === 'thought' ? 'agent_thought_chunk' : 'agent_message_chunk',
-              content: { type: 'text', text: z.string().parse(data.text) },
-            });
-          if (event === 'usage' && Number.isFinite(data.used) && Number.isFinite(data.size))
-            update({ sessionUpdate: 'usage_update', used: data.used, size: data.size });
-          if (event === 'error') throw new Error(String(data.message));
-          if (event === 'tool_call') {
-            const call = toolCall.parse(data);
-            calls.set(call.id, call);
+        let roundUsage: ReportableTokenUsage | undefined;
+        try {
+          for await (const { event, data } of readEvents(response.body)) {
+            events++;
+            if (event === 'error') stage = 'server_event';
+            if (event === 'message' || event === 'thought')
+              update({
+                sessionUpdate: event === 'thought' ? 'agent_thought_chunk' : 'agent_message_chunk',
+                content: { type: 'text', text: z.string().parse(data.text) },
+              });
+            if (event === 'usage' && data && typeof data === 'object') {
+              if (Number.isFinite(data.used) && Number.isFinite(data.size) && data.size > 0)
+                update({ sessionUpdate: 'usage_update', used: data.used, size: data.size });
+              roundUsage = mergeRoundUsage(roundUsage, data);
+            }
+            if (event === 'error') throw new Error(String(data.message));
+            if (event === 'tool_call') {
+              const call = toolCall.parse(data);
+              calls.set(call.id, call);
+            }
+            if (event === 'done') {
+              roundUsage = mergeRoundUsage(roundUsage, data);
+              for (const call of z.array(toolCall).parse(data.toolCalls ?? [])) calls.set(call.id, call);
+              stop = z
+                .enum(['end_turn', 'cancelled', 'refusal', 'max_tokens', 'max_turn_requests'])
+                .parse(data.stopReason);
+              break;
+            }
           }
-          if (event === 'done') {
-            for (const call of z.array(toolCall).parse(data.toolCalls ?? [])) calls.set(call.id, call);
-            stop = z
-              .enum(['end_turn', 'cancelled', 'refusal', 'max_tokens', 'max_turn_requests'])
-              .parse(data.stopReason);
-            break;
-          }
+        } finally {
+          if (roundUsage) onUsage?.(roundUsage);
         }
         if (!stop) throw new Error('远程连接中断，本轮未完成');
         if (stop !== 'end_turn' || !calls.size) return { stopReason: stop };
+        stage = 'tools';
         const results = [];
         for (const call of calls.values()) {
           turn.signal.throwIfAborted();
@@ -208,7 +295,7 @@ export class RemoteWorkAcp {
             title: call.name + ' · ' + String(call.arguments.path ?? call.arguments.command ?? '.'),
             status: 'in_progress',
           });
-          const result = await executeLocalTool(this.workspace, call, turn.signal, this.runtime);
+          const result = await executeLocalTool(this.workspace, call, turn.signal, this.runtime, this.permission());
           update({
             sessionUpdate: 'tool_call_update',
             toolCallId: call.id,
@@ -221,6 +308,7 @@ export class RemoteWorkAcp {
       }
       return { stopReason: 'max_turn_requests' };
     } catch (error) {
+      if (!turn.signal.aborted) this.log?.('turn_failed', { sessionId: this.id, stage, events, elapsedMs: Date.now() - started, ...acpErrorFields(error) });
       if (turn.signal.aborted) return { stopReason: 'cancelled' };
       throw error;
     } finally {

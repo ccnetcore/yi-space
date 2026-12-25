@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { terminalLaunchArguments } from '../shared/terminal-command';
-import type { WorkEngine } from '../shared/work-engines';
+import { fullAccessModes, type WorkEngine } from '../shared/work-engines';
 import type { TerminalRecord } from '../shared/workbench';
 import { AntigravityTerminalSession } from './antigravity-terminal-session';
 import { ClaudeTerminalSession } from './claude-terminal-session';
 import { TerminalSession, type TerminalActivity } from './terminal-session';
+import { codexHomeFromEnvironment } from './terminal-config';
 
 interface EngineRuntime {
-  terminal(record: TerminalRecord, workspace: string, stateDir: string): {
+  terminal(record: TerminalRecord, workspace: string, stateDir: string, env: NodeJS.ProcessEnv): {
     session: TerminalActivity;
     args: string[];
     displayArgs: string[];
@@ -18,23 +19,25 @@ interface EngineRuntime {
 
 export const workRuntimes: Record<WorkEngine, EngineRuntime> = {
   codex: {
-    terminal(record, workspace, stateDir) {
+    terminal(record, workspace, _stateDir, env) {
       const displayArgs = terminalLaunchArguments(record);
       return {
-        session: new TerminalSession('YiSpace-exit-' + randomUUID()),
+        session: new TerminalSession('YiSpace-exit-' + randomUUID(), codexHomeFromEnvironment(env)),
         displayArgs,
         args: [...displayArgs, '--no-alt-screen', '-C', workspace,
-          '-c', `sqlite_home=${JSON.stringify(stateDir)}`, '-c', "tui.terminal_title=['session-id']"],
+          '-c', "tui.terminal_title=['session-id']"],
       };
     },
-    acpEnvironment(record, env, stateDir) {
+    acpEnvironment(record, env) {
       const config = JSON.parse(env.CODEX_CONFIG || '{}');
-      config.approval_policy = 'never';
-      if (!config.default_permissions && !config.sandbox_mode) config.sandbox_mode = 'danger-full-access';
-      if (record.acpModel) config.model = record.acpModel;
+      // Codex otherwise returns “unavailable in Default mode” before asking the ACP client.
+      config.features = { default_mode_request_user_input: true, ...config.features };
+      if (record.acpModel === 'default') delete config.model;
+      else if (record.acpModel) config.model = record.acpModel;
       if (record.acpReasoningEffort === 'default') delete config.model_reasoning_effort;
       else if (record.acpReasoningEffort) config.model_reasoning_effort = record.acpReasoningEffort;
-      return { ...env, CODEX_SQLITE_HOME: stateDir, CODEX_CONFIG: JSON.stringify(config) };
+      return { ...env, INITIAL_AGENT_MODE: record.acpPermission ?? fullAccessModes.codex[0],
+        CODEX_CONFIG: JSON.stringify(config) };
     },
   },
   antigravity: {
@@ -42,8 +45,8 @@ export const workRuntimes: Record<WorkEngine, EngineRuntime> = {
       const session = new AntigravityTerminalSession(stateDir);
       const displayArgs = record.sessionId ? ['--conversation', record.sessionId] : [];
       displayArgs.push('--dangerously-skip-permissions');
-      if (record.acpModel) displayArgs.push('--model', record.acpModel);
-      if (record.acpReasoningEffort) displayArgs.push('--effort', record.acpReasoningEffort);
+      if (record.acpModel && record.acpModel !== 'default') displayArgs.push('--model', record.acpModel);
+      if (record.acpReasoningEffort && record.acpReasoningEffort !== 'default') displayArgs.push('--effort', record.acpReasoningEffort);
       return { session, displayArgs, args: [...displayArgs, '--log-file', session.log] };
     },
     acpEnvironment(_record, env) { return env; },
@@ -59,6 +62,12 @@ export const workRuntimes: Record<WorkEngine, EngineRuntime> = {
       };
     },
     acpEnvironment(record, env) {
+      if (record.acpModel === 'default') {
+        const environment = { ...env };
+        delete environment.ANTHROPIC_MODEL;
+        delete environment.ANTHROPIC_CUSTOM_MODEL_OPTION;
+        return environment;
+      }
       return record.acpModel ? {
         ...env, ANTHROPIC_MODEL: record.acpModel, ANTHROPIC_CUSTOM_MODEL_OPTION: record.acpModel,
       } : env;

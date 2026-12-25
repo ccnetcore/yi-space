@@ -1,13 +1,18 @@
+import { agentPresets } from '../shared/presets';
 import { attachmentSources } from './attachment-sources';
 import { TaskActionHeader } from './task-action';
 import { TaskDetail } from './task-detail';
+import { AcpTaskDetail } from './acp-tasks';
+import { taskDeletionInfo, TaskOverview, TaskSidebar, TaskTypeSwitch, type TaskType } from './task-center';
+import { taskCenterItems, taskNotifications, type TaskCenterItem, type TaskSource } from '../shared/task-center';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ChatDraftEntry } from './chat-drafts';
+import { ChatDraftEntry, restoreChatMentions } from './chat-drafts';
+import { replaceDraftRange } from './acp-draft-mentions';
+import { selectionKey } from './session-capabilities';
 import {
   MessageCircle,
   ContactRound,
   ListTodo,
-  CalendarClock,
   Settings,
   Search,
   Plus,
@@ -25,22 +30,31 @@ import {
   Trash2,
   Users,
   FolderOpen,
+  RotateCcw,
   LogOut,
   ChevronRight,
   Archive,
+  Download,
   TerminalSquare,
   ChevronsDownUp,
   EyeOff,
   GitBranch,
   Plug,
   Puzzle,
+  ChevronDown,
+  ChevronLeft,
+  Check,
+  ExternalLink,
+  MessageSquare,
 } from 'lucide-react';
 import { MessageMarkdown as Markdown } from './message-markdown';
 import remarkGfm from 'remark-gfm';
 import type { Agent, Attachment, Conversation, Message, Snapshot, Trace } from '../shared/types';
+import { formatHostAddress, type HostContext, type HostManagementSnapshot } from '../shared/remote-host';
+import { HostAvatar } from './host-avatar';
 import { liveStatuses, statusLabels } from '../shared/types';
-import { Avatar, IconButton, Modal, Empty, Badge, AttachmentView, InteractionView, type Act } from './ui';
-import { AgentForm, GroupForm, MemoryPanel, SettingsPanel } from './panels';
+import { Avatar, IconButton, Modal, Empty, Badge, TaskResultBadge, AttachmentView, InteractionView, type Act } from './ui';
+import { AdditionalWorkspaces, AgentForm, GroupForm, MemoryPanel, SettingsPanel } from './panels';
 import { EditableGroupField, GroupProfile, Splitter, usePanelSize, useSavedPanelWidth } from './chat-widgets';
 import { userName } from '../shared/conversation';
 import { AgentCard, type OpenAgentCard } from './agent-card';
@@ -51,15 +65,15 @@ import { ConversationAvatar } from './conversation-avatar';
 import { conversationContextSamples, memberContext } from './context-limit';
 import { ChatComposer } from './chat-composer';
 import { CopyButton, CopyableCode } from './copy-button';
-import { TerminalPage } from './terminal-page';
+import { TerminalPage, type WorkspaceFiles } from './terminal-page';
 import { SchedulesPage } from './schedules-page';
 import { GitPage } from './git-page';
 import { ConnectionsPage } from './connections-page';
 import { PluginsPage } from './plugins-page';
 import { ConversationList, UnreadBadge } from './conversation-list';
 import { notificationCount, summarizeConversations } from '../shared/conversation-list';
-import { canDeleteTask, taskHasWork, taskTree } from '../shared/task-state';
-import { chatTurns, groupChatTimeline, isToolProcessMessage } from '../shared/chat-turns';
+import { taskHasWork, taskTree } from '../shared/task-state';
+import { chatTimestamp, chatTurns, groupChatTimeline, isToolProcessMessage } from '../shared/chat-turns';
 import { TurnHistory } from './turn-history';
 import { useChatWindow } from './use-chat-window';
 import { missingMentions } from '../shared/mentions';
@@ -71,17 +85,63 @@ import { UpdateNotice } from './update-panel';
 import { LoginPage } from './login-page';
 import { YxUsageMenu } from './yxai-usage';
 import './workbench.css';
+import './hosts.css';
 type Panel =
   | { type: 'agent'; id?: string }
   | { type: 'group'; id?: string; mode?: 'add' | 'remove' }
-  | { type: 'settings'; tab?: string }
+  | { type: 'settings'; tab?: string; autoOpenPair?: boolean }
   | { type: 'memory'; agentId: string; conversationId?: string }
   | { type: 'task'; taskId?: string; runId?: string }
-  | { type: 'deleteTask'; id: string }
+  | { type: 'desktopTask'; id: string }
+  | { type: 'deleteTask'; source: TaskCenterItem['source']; id: string }
   | { type: 'search' }
   | { type: 'delete'; id: string };
 export function App() {
   const [state, setState] = useState<Snapshot>();
+  const [hostContext, setHostContext] = useState<HostContext>({ mode: 'local', activeHostId: 'local', hostName: '本机 YiSpace', status: 'local' });
+  const [hostManagement, setHostManagement] = useState<HostManagementSnapshot>();
+  const [showHostMenu, setShowHostMenu] = useState(false);
+  const [remoteDirectoryOpen, setRemoteDirectoryOpen] = useState(false);
+  const [remoteDirectoryPath, setRemoteDirectoryPath] = useState('');
+  const [remoteDirectories, setRemoteDirectories] = useState<{ name: string; path: string }[]>([]);
+  const [remoteDirectoryLoading, setRemoteDirectoryLoading] = useState(false);
+  const directoryResolver = useRef<((path: string | null) => void) | undefined>(undefined);
+  const lastActiveHost = useRef('local');
+  useEffect(() => {
+    if (lastActiveHost.current === hostContext.activeHostId) return;
+    lastActiveHost.current = hostContext.activeHostId;
+    setOrdinaryChat('');
+    setScheduleView(undefined);
+    setLastScheduleId('');
+    setDesktopTarget(undefined);
+    setGitTarget(undefined);
+    setPanel(undefined);
+    setAgentCard(undefined);
+    setContactId('user');
+    setTaskType('independent');
+    setNav('chats');
+    setQuery('');
+    setMembers(false);
+  }, [hostContext.activeHostId]);
+  useEffect(() => {
+    let disposed = false;
+    const unsubscribe = window.yispace.onHostStatus((context) => {
+      setHostContext(context);
+      void window.yispace.call<HostManagementSnapshot>('host.get').then((snapshot) => {
+        if (!disposed) setHostManagement(snapshot);
+      }).catch(() => {});
+    });
+    void window.yispace.call<HostManagementSnapshot>('host.get').then((snapshot) => {
+      if (!disposed) {
+        setHostManagement(snapshot);
+        setHostContext(snapshot.context);
+      }
+    }).catch(() => {});
+    return () => {
+      disposed = true;
+      unsubscribe();
+    };
+  }, []);
   const providerBase = state?.provider.baseUrl;
   useEffect(() => {
     if (providerBase && usesYxCatalog(providerBase))
@@ -98,16 +158,20 @@ export function App() {
   }, [drafts, state?.conversations, state?.settings.onboarded]);
   const [sidebarWidth, setSidebarWidth] = usePanelSize(state?.settings.sidebarWidth, 290, 'width');
   const [error, setError] = useState('');
-  const [nav, setNav] = useState<'chats' | 'contacts' | 'tasks' | 'schedules' | 'terminals' | 'git' | 'connections' | 'plugins'>(
+  const [nav, setNav] = useState<'chats' | 'contacts' | 'tasks' | 'terminals' | 'git' | 'connections' | 'plugins'>(
     'chats',
   );
   const [ordinaryChat, setOrdinaryChat] = useState('');
   const [scheduleView, setScheduleView] = useState<{ id: string; name: string; chatId?: string }>();
+  const [lastScheduleId, setLastScheduleId] = useState('');
   const scopeId = scheduleView?.id;
   const [desktopTarget, setDesktopTarget] = useState<{ id: string }>();
-  const [gitTarget, setGitTarget] = useState<{ id: string }>();
+  const [gitTarget, setGitTarget] = useState<{ id: string; branch?: string; request?: number }>();
+  const workspaceFiles = useRef<WorkspaceFiles>(null);
   const [contactId, setContactId] = useState('user');
   const [query, setQuery] = useState('');
+  const [taskType, setTaskType] = useState<TaskType>('independent');
+  const [taskSource, setTaskSource] = useState<TaskSource>('all');
   const [panel, setPanel] = useState<Panel>();
   const [messageTarget, setMessageTarget] = useState<{ chatId: string; id: string }>();
   const finishLocate = useCallback(() => setMessageTarget(undefined), []);
@@ -144,6 +208,19 @@ export function App() {
       document.removeEventListener('keydown', escape);
     };
   }, [showMenu]);
+  useEffect(() => {
+    if (!showHostMenu) return;
+    const outside = (event: PointerEvent) => {
+      if (!(event.target instanceof Element) || !event.target.closest('.host-switcher')) setShowHostMenu(false);
+    };
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setShowHostMenu(false); };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [showHostMenu]);
   const [windowActive, setWindowActive] = useState(false);
   useEffect(() => {
     let receivedEvent = false;
@@ -174,7 +251,9 @@ export function App() {
     try {
       do {
         refreshAgain.current = false;
-        setState(await window.yispace.call<Snapshot>('snapshot'));
+        const next = await window.yispace.call<Snapshot>('snapshot');
+        setState(next);
+        if (next.hostContext) setHostContext(next.hostContext);
       } while (refreshAgain.current);
     } catch (e) {
       setError(String(e));
@@ -182,10 +261,33 @@ export function App() {
       refreshPending.current = false;
     }
   }, []);
+  const chooseRemoteDirectory = useCallback(() => new Promise<string | null>((resolve) => {
+    directoryResolver.current = resolve;
+    const remotePlatform = hostManagement?.remotes.find((host) => host.id === hostContext.activeHostId)?.platform;
+    setRemoteDirectoryPath(remotePlatform && remotePlatform !== 'win32' ? '/' : '');
+    setRemoteDirectoryOpen(true);
+  }), [hostManagement?.remotes, hostContext.activeHostId]);
+  useEffect(() => {
+    if (!remoteDirectoryOpen) return;
+    let disposed = false;
+    setRemoteDirectoryLoading(true);
+    void window.yispace.call<{ name: string; path: string }[]>('fs.listDirs', remoteDirectoryPath ? { path: remoteDirectoryPath } : {})
+      .then((items) => { if (!disposed) setRemoteDirectories(items); })
+      .catch((error) => { if (!disposed) setError(error instanceof Error ? error.message : String(error)); })
+      .finally(() => { if (!disposed) setRemoteDirectoryLoading(false); });
+    return () => { disposed = true; };
+  }, [remoteDirectoryOpen, remoteDirectoryPath]);
   const act: Act = useCallback(
     async (method, input) => {
       try {
-        const result = await window.yispace.call(method, input);
+        if (hostContext.mode === 'remote' && method === 'directory.pick') return await chooseRemoteDirectory();
+        let routedInput = input;
+        if (hostContext.mode === 'remote' && method === 'conversation.workspace') {
+          const path = await chooseRemoteDirectory();
+          if (!path) return false;
+          routedInput = { id: typeof input === 'string' ? input : (input as { id: string }).id, path };
+        }
+        const result = await window.yispace.call(method, routedInput);
         await refresh();
         return result;
       } catch (e) {
@@ -193,7 +295,7 @@ export function App() {
         return undefined;
       }
     },
-    [refresh],
+    [refresh, hostContext.mode, chooseRemoteDirectory],
   );
   useEffect(() => {
     void refresh();
@@ -227,8 +329,9 @@ export function App() {
     media.addEventListener('change', apply);
     return () => media.removeEventListener('change', apply);
   }, [state?.settings.theme, state?.settings.fontSize]);
+  const allChatList = state?.conversations.filter(chat => chat.scheduleId === scopeId) ?? [];
   const visibleConversations = state?.conversations.filter((x) => !x.archivedAt) ?? [];
-  const chatList = visibleConversations.filter(chat => chat.scheduleId === scopeId);
+  const chatList = allChatList.filter(chat => !chat.archivedAt);
   const requested = scheduleView ? scheduleView.chatId : ordinaryChat;
   const successorId = state?.conversations.find(chat => chat.id === requested && chat.archivedAt)?.successorId;
   const c = chatList.find(chat => chat.id === (successorId || requested)) ??
@@ -250,22 +353,60 @@ export function App() {
     setNav('chats');
   }
   function openSchedule(id: string, name: string, chatId?: string, messageId?: string) {
+    setLastScheduleId(id);
     setScheduleView({ id, name, chatId });
     setMembers(false);
     setQuery('');
     setNav('chats');
     if (chatId && messageId) setMessageTarget({ chatId, id: messageId });
   }
+  function backToSchedules() {
+    setScheduleView(undefined);
+    setMembers(false);
+    setQuery('');
+    setPanel(undefined);
+    setTaskType('scheduled');
+    setNav('tasks');
+  }
   function openChat(id: string) {
     const chat = state?.conversations.find(chat => chat.id === id);
     if (chat?.scheduleId) openSchedule(chat.scheduleId, state?.schedules.find(j => j.id === chat.scheduleId)?.name ?? chat.name, id);
     else openOrdinaryChat(id);
   }
-  const visibleTasks =
-    state?.tasks.filter((t) => visibleConversations.some((c) => c.id === t.conversationId)) ?? [];
-  const deletionTarget =
-    panel?.type === 'deleteTask' ? state?.tasks.find((t) => t.id === panel.id) : undefined;
-  const deletionAllowed = !!state && !!deletionTarget && canDeleteTask(state, deletionTarget);
+  const showIndependentTasks = nav === 'tasks' && taskType === 'independent';
+  const notifications = useMemo(() => taskNotifications(state), [state]);
+  const taskTypeSwitch = nav === 'tasks' && (
+    <TaskTypeSwitch value={taskType} onChange={setTaskType} notifications={notifications} />
+  );
+  const taskItems = useMemo(
+    () => state && showIndependentTasks ? taskCenterItems(state, query) : [],
+    [state, showIndependentTasks, query],
+  );
+  const source = state?.acpTasks.length ? taskSource : 'all';
+  const taskGroups = {
+    all: taskItems,
+    desktop: taskItems.filter(item => item.source === 'desktop'),
+    chat: taskItems.filter(item => item.source === 'chat'),
+  };
+  const desktopTask = panel?.type === 'desktopTask' ? state?.acpTasks.find(task => task.id === panel.id) : undefined;
+  const viewedTaskId = panel?.type === 'task'
+    ? panel.taskId ?? state?.runs.find(run => run.id === panel.runId)?.taskId
+    : undefined;
+  const viewedResult = desktopTask ? notifications.desktop.get(desktopTask.id)
+    : viewedTaskId ? notifications.chat.get(viewedTaskId) : undefined;
+  useEffect(() => {
+    if (windowActive && viewedResult) void act('task.readResults', [viewedResult]);
+  }, [windowActive, viewedResult, act]);
+  const taskActor = desktopTask && [desktopTask.creatorId, desktopTask.targetId].find(id =>
+    state?.terminals.some(record => record.id === id && !record.archivedAt && record.mode === 'acp' && record.projectId === desktopTask.projectId));
+  function openTask(item: TaskCenterItem) {
+    setPanel(item.source === 'desktop' ? { type: 'desktopTask', id: item.task.id } : { type: 'task', taskId: item.task.id });
+  }
+  function requestTaskDeletion(item: TaskCenterItem) {
+    setPanel({ type: 'deleteTask', source: item.source, id: item.task.id });
+  }
+  const deletionTarget = panel?.type === 'deleteTask' && state
+    ? taskDeletionInfo(state, panel.source, panel.id) : undefined;
   const agent = state?.agents.find((x) => x.id === contactId && !x.deleted);
   const cardAgent = state?.agents.find((x) => x.id === agentCard?.id);
   const summaries = useMemo(
@@ -284,6 +425,23 @@ export function App() {
       openOrdinaryChat(conversation.id);
     }
   }
+  async function switchHost(id: string) {
+    setShowHostMenu(false);
+    try {
+      const context = await window.yispace.call<HostContext>('host.switch', id);
+      setHostContext(context);
+      const snapshot = await window.yispace.call<HostManagementSnapshot>('host.get');
+      setHostManagement(snapshot);
+      if (context.status === 'online' || context.mode === 'local') await refresh();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  }
+  function closeRemoteDirectory(path: string | null) {
+    setRemoteDirectoryOpen(false);
+    directoryResolver.current?.(path);
+    directoryResolver.current = undefined;
+  }
   return (
     <>
       <div className="titlebar">
@@ -292,6 +450,14 @@ export function App() {
           {state?.appVersion && (
             <span className="titlebar-version" aria-label={`当前版本 ${state.appVersion}`}>
               v{state.appVersion}
+            </span>
+          )}
+          {hostContext.mode === 'remote' && (
+            <span className={`titlebar-host ${hostContext.status}`}>
+              <HostAvatar value={hostContext.avatar} size={18} />
+              <span className={`host-status-dot ${hostContext.status}`} />
+              <span className="titlebar-host-name">远程 · {hostContext.hostName}</span>
+              <button type="button" onClick={() => void switchHost('local')}>切回本机</button>
             </span>
           )}
         </span>
@@ -307,6 +473,17 @@ export function App() {
           </IconButton>
         </div>
       </div>
+      {hostContext.mode === 'remote' && hostContext.status !== 'online' && (
+        <div className={`remote-connection-banner ${hostContext.status}`} role="status">
+          <span>
+            {hostContext.status === 'revoked'
+              ? `「${hostContext.hostName}」已移除此设备的授权，请重新配对或切回本机。`
+              : `与「${hostContext.hostName}」连接已断开，正在尝试重连${hostContext.attempt ? `（第 ${hostContext.attempt} 次）` : ''}…`}
+          </span>
+          {hostContext.status !== 'revoked' && <button onClick={() => void window.yispace.call('host.remote.reconnect', hostContext.activeHostId).catch((reason) => setError(String(reason)))}>立即重连</button>}
+          <button onClick={() => void switchHost('local')}>切回本机</button>
+        </div>
+      )}
       {error && (
         <div className="toast" role="alert">
           <span>{error}</span>
@@ -324,14 +501,118 @@ export function App() {
       ) : (
         <main className="app-shell">
           <aside className="rail">
-            <button
-              className="brand-mark"
-              title="打开意心 Ai 用户中心"
-              aria-label="打开意心 Ai 用户中心"
-              onClick={() => void act('link.open', USER_CONSOLE_URL)}
-            >
-              <img src="./icon.png" alt="YiSpace" />
-            </button>
+            <div className="host-switcher">
+              <button
+                type="button"
+                className={`brand-mark host-switcher-btn ${hostContext.mode === 'remote' ? `remote-${hostContext.status}` : ''}`}
+                title={`当前空间：${hostContext.hostName}（点击切换）`}
+                aria-label="切换 YiSpace 空间"
+                aria-expanded={showHostMenu}
+                onClick={() => setShowHostMenu((open) => !open)}
+              >
+                <HostAvatar value={hostContext.avatar} size={44} />
+                <span className="host-switch-chevron" aria-hidden="true"><ChevronDown size={11} /></span>
+              </button>
+              {showHostMenu && (
+                <div className="host-switch-menu" role="menu">
+                  <div className="host-switch-header">
+                    <strong>YiSpace 空间</strong>
+                    <span className={`host-switch-mode-tag ${hostContext.mode}`}>
+                      {hostContext.mode === 'local' ? '本机' : '远程'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className={`host-switch-item ${hostContext.mode === 'local' ? 'active' : ''}`}
+                    role="menuitem"
+                    onClick={() => void switchHost('local')}
+                  >
+                    <div className="host-avatar-status-wrap">
+                      <HostAvatar value={hostManagement?.settings.avatar} size={34} />
+                      <span className="host-avatar-dot local" />
+                    </div>
+                    <span className="host-switch-item-text">
+                      <b>{hostManagement?.settings.name || '本机 YiSpace'}</b>
+                      <small>
+                        {hostManagement?.serverStatus === 'online'
+                          ? `本机 · 已开放 :${hostManagement.settings.port}`
+                          : '本机空间'}
+                      </small>
+                    </span>
+                    {hostContext.mode === 'local' && <Check size={15} className="host-switch-check" />}
+                  </button>
+                  {(hostManagement?.remotes ?? []).length > 0 && (
+                    <div className="host-switch-group">
+                      <div className="host-switch-group-label">其他 YiSpace 主机</div>
+                      {(hostManagement?.remotes ?? []).map((host) => (
+                          <button
+                            key={host.id}
+                            type="button"
+                            className={`host-switch-item ${hostContext.activeHostId === host.id ? 'active' : ''}`}
+                            role="menuitem"
+                            onClick={() => void switchHost(host.id)}
+                          >
+                            <div className="host-avatar-status-wrap">
+                              <HostAvatar value={host.avatar || 'host:desktop'} size={34} />
+                              <span className={`host-avatar-dot ${host.status}`} />
+                            </div>
+                            <span className="host-switch-item-text">
+                              <b>{host.name}</b>
+                              <small>
+                                {formatHostAddress(host.url)} ·{' '}
+                                {host.status === 'online'
+                                  ? `在线${host.latencyMs !== undefined ? ` ${host.latencyMs}ms` : ''}`
+                                  : host.status === 'connecting'
+                                    ? '连接中'
+                                    : host.status === 'reconnecting'
+                                      ? '重连中'
+                                      : host.status === 'revoked'
+                                        ? '需重新配对'
+                                        : '离线'}
+                              </small>
+                            </span>
+                            {hostContext.activeHostId === host.id && <Check size={15} className="host-switch-check" />}
+                          </button>
+                      ))}
+                    </div>
+                  )}
+                  <div className="host-switch-divider" />
+                  <button
+                    type="button"
+                    className="host-switch-action"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowHostMenu(false);
+                      setPanel({ type: 'settings', tab: 'hosts', autoOpenPair: true });
+                    }}
+                  >
+                    <Plus size={15} aria-hidden="true" /> 配对其他YiSpace主机
+                  </button>
+                  <button
+                    type="button"
+                    className="host-switch-action"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowHostMenu(false);
+                      setPanel({ type: 'settings', tab: 'hosts' });
+                    }}
+                  >
+                    <Settings size={15} aria-hidden="true" /> 主机与多端设置
+                  </button>
+                  <button
+                    type="button"
+                    className="host-switch-action"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowHostMenu(false);
+                      void act('link.open', USER_CONSOLE_URL);
+                    }}
+                  >
+                    <ExternalLink size={15} aria-hidden="true" /> 打开意心 AI 用户中心
+                  </button>
+                </div>
+              )}
+            </div>
             <nav>
               <IconButton
                 title="聊天"
@@ -354,19 +635,6 @@ export function App() {
                 <ContactRound size={26} />
               </IconButton>
               <IconButton
-                title="任务"
-                active={nav === 'tasks'}
-                onClick={() => {
-                  setNav('tasks');
-                  setQuery('');
-                }}
-              >
-                <ListTodo size={25} />
-              </IconButton>
-              <IconButton title="定时任务" active={nav === 'schedules'} onClick={() => { setPanel(undefined); setNav('schedules'); }}>
-                <CalendarClock size={25}/>
-              </IconButton>
-              <IconButton
                 title="终端与桌面端"
                 active={nav === 'terminals'}
                 onClick={() => {
@@ -375,6 +643,19 @@ export function App() {
                 }}
               >
                 <TerminalSquare size={25} />
+              </IconButton>
+              <IconButton
+                title="任务"
+                active={nav === 'tasks'}
+                onClick={() => {
+                  setPanel(undefined);
+                  setNav('tasks');
+                  setTaskSource('all');
+                  setQuery('');
+                }}
+              >
+                <ListTodo size={25} />
+                <TaskResultBadge count={notifications.total} />
               </IconButton>
               <IconButton
                 title="Git"
@@ -409,30 +690,39 @@ export function App() {
             {showMenu && (
               <div className="nav-menu">
                 <button
+                  type="button"
                   onClick={() => {
                     setPanel({ type: 'settings' });
                     setShowMenu(false);
                   }}
                 >
-                  设置
+                  <Settings size={16} aria-hidden="true" />
+                  <span>设置</span>
                 </button>
                 <button
+                  type="button"
                   onClick={() => {
                     setPanel({ type: 'settings', tab: 'about' });
                     setShowMenu(false);
                   }}
                 >
-                  关于与更新
+                  <Download size={16} aria-hidden="true" />
+                  <span>关于与更新</span>
                 </button>
                 <button
+                  type="button"
                   onClick={() => {
                     setPanel({ type: 'settings', tab: 'contact' });
                     setShowMenu(false);
                   }}
                 >
-                  问题与反馈
+                  <MessageSquare size={16} aria-hidden="true" />
+                  <span>问题与反馈</span>
                 </button>
+                <div className="nav-menu-divider" />
                 <button
+                  type="button"
+                  className="nav-menu-danger"
                   disabled={loggingOut}
                   onClick={async () => {
                     setLoggingOut(true);
@@ -447,14 +737,14 @@ export function App() {
                     }
                   }}
                 >
-                  <LogOut size={16} />
-                  {loggingOut ? '正在退出登录…' : '退出登录'}
+                  <LogOut size={16} aria-hidden="true" />
+                  <span>{loggingOut ? '正在退出登录…' : '退出登录'}</span>
                 </button>
               </div>
             )}
           </aside>
-          <TerminalPage state={state} act={act} active={nav === 'terminals'} target={desktopTarget} />
-          <GitPage state={state} act={act} active={nav === 'git'} target={gitTarget} />
+          <TerminalPage workspaceFiles={workspaceFiles} state={state} act={act} active={nav === 'terminals'} target={desktopTarget} openChat={openChat} openGit={(id, branch) => { setGitTarget({ id, branch, request: performance.now() }); setNav('git'); }} />
+          <GitPage workspaceFiles={workspaceFiles} state={state} act={act} active={nav === 'git'} target={gitTarget} />
           <ConnectionsPage
             state={state}
             act={act}
@@ -462,26 +752,37 @@ export function App() {
             onOpenConversation={openChat}
             onOpenDesktop={id => { setDesktopTarget({ id }); setNav('terminals'); }}
           />
-          {nav === 'schedules' && <SchedulesPage state={state} act={act} open={openSchedule} />}
-          <PluginsPage plugins={state.plugins ?? []} autoStart={!!state.settings.autoStartBuiltinPlugins} act={act} active={nav==='plugins'}/>
-          {nav !== 'plugins' && nav !== 'terminals' && nav !== 'git' && nav !== 'connections' && nav !== 'schedules' && (
+          {nav === 'tasks' && taskType === 'scheduled' && (
+            <SchedulesPage
+              state={state}
+              act={act}
+              open={openSchedule}
+              initialSelected={lastScheduleId}
+              sidebarWidth={sidebarWidth}
+              sidebarHeader={taskTypeSwitch}
+              notifications={notifications}
+            />
+          )}
+          <PluginsPage projects={state.terminalProjects} plugins={state.plugins ?? []} autoStart={!!state.settings.autoStartBuiltinPlugins} act={act} active={nav==='plugins'}/>
+          {(nav === 'chats' || nav === 'contacts' || showIndependentTasks) && (
             <>
               <aside className="sidebar" style={{ width: sidebarWidth }}>
+                {taskTypeSwitch}
                 {nav === 'chats' && scheduleView && <header className="schedule-chat-header">
                   <div><small>定时任务会话</small><strong title={scheduleView.name}>{scheduleView.name}</strong></div>
-                  <button type="button" aria-label="退出定时任务会话" onClick={() => openOrdinaryChat()}>退出</button>
+                  <button type="button" aria-label="返回定时任务" onClick={() => backToSchedules()}>返回</button>
                 </header>}
                 <div className="sidebar-search">
                   <label className="search-box">
                     <Search size={17} />
                     <input
-                      aria-label="搜索会话或联系人"
-                      placeholder="搜索"
+                      aria-label={nav === 'tasks' ? '搜索任务' : '搜索会话或联系人'}
+                      placeholder={nav === 'tasks' ? '搜索任务、会话或项目' : '搜索'}
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
                     />
                   </label>
-                  {!(nav === 'chats' && scheduleView) && <IconButton
+                  {nav !== 'tasks' && !(nav === 'chats' && scheduleView) && <IconButton
                     title={nav === 'contacts' ? '添加联系人' : '创建群聊'}
                     onClick={() => setPanel({ type: nav === 'contacts' ? 'agent' : 'group' })}
                   >
@@ -495,6 +796,20 @@ export function App() {
                       新增 AI 联系人
                     </button>
                     <div className="sidebar-list contact-list">
+                      {agentPresets.some(p => !state.agents.some(a => !a.deleted && a.presetId === p.id)) && (
+                        <details>
+                          <summary className="sidebar-action">恢复默认联系人</summary>
+                          {agentPresets.filter(p => !state.agents.some(a => !a.deleted && a.presetId === p.id)).map(p => (
+                            <button className="list-item" key={p.id} onClick={async () => {
+                              const restored = await act('agent.restorePreset', p.id);
+                              if (restored) setContactId(restored.id);
+                            }}>
+                              <Avatar value={'builtin:' + p.id} size={36} />
+                              <span className="list-text"><strong>{p.name}</strong><small>恢复联系人</small></span>
+                            </button>
+                          ))}
+                        </details>
+                      )}
                       <button
                         data-contact-id="user"
                         className={`list-item self-contact ${contactId === 'user' ? 'selected' : ''}`}
@@ -534,34 +849,9 @@ export function App() {
                     </div>
                   </>
                 ) : nav === 'tasks' ? (
-                  <>
-                    <div className="section-label">任务中心 · {visibleTasks.length}</div>
-                    <div className="sidebar-list">
-                      {visibleTasks
-                        .filter((x) => !x.parentId && x.goal.includes(query))
-                        .slice()
-                        .reverse()
-                        .map((t) => (
-                          <button
-                            key={t.id}
-                            className="list-item task-list-item"
-                            onClick={() => setPanel({ type: 'task', taskId: t.id })}
-                          >
-                            <ListTodo size={22} />
-                            <span className="list-text">
-                              <strong>{t.goal}</strong>
-                              <small>
-                                {state.conversations.find((c) => c.id === t.conversationId)?.name}
-                              </small>
-                              <Badge status={t.status} />
-                            </span>
-                          </button>
-                        ))}
-                      {!visibleTasks.length && (
-                        <p className="sidebar-hint">直接说明目标，AI 会判断并安排任务。</p>
-                      )}
-                    </div>
-                  </>
+                  <TaskSidebar groups={taskGroups} open={openTask} remove={requestTaskDeletion} hasDesktop={state.acpTasks.length > 0}
+                    notifications={notifications} markRead={keys => void act('task.readResults', keys)}
+                    source={source} select={setTaskSource} />
                 ) : (
                   <ConversationList
                     key={scopeId ?? 'ordinary'}
@@ -585,13 +875,6 @@ export function App() {
                     onContacts={scheduleView ? undefined : () => setNav('contacts')}
                   />
                 )}
-                <div className="sidebar-footer">
-                  <span className={`status-dot ${state.provider.hasKey ? 'online' : ''}`} />
-                  {state.provider.hasKey ? state.provider.name : '尚未配置模型服务'}
-                  <button aria-label="打开模型供应商" onClick={() => setPanel({ type: 'settings' })}>
-                    <ChevronRight size={16} />
-                  </button>
-                </div>
               </aside>
               <Splitter
                 axis="width"
@@ -675,6 +958,9 @@ export function App() {
                         <button
                           onClick={() => {
                             setNav('tasks');
+                            setTaskType('independent');
+                            setQuery('');
+                            setTaskSource('all');
                             const t = state.tasks.filter((x) => x.agentId === agent.id).at(-1);
                             if (t) setPanel({ type: 'task', taskId: t.id });
                           }}
@@ -711,76 +997,11 @@ export function App() {
                     </Empty>
                   )
                 ) : nav === 'tasks' ? (
-                  <div className="task-overview">
-                    <header className="content-header">
-                      <h2>任务与计划</h2>
-                      <span className="muted">执行过程实时可查，完成后自动交付结果</span>
-                    </header>
-                    <div className="task-stats">
-                      {[
-                        [
-                          '待处理',
-                          [
-                            'pending',
-                            'interrupted',
-                            'review',
-                            'blocked',
-                            'waiting_user',
-                            'awaiting_confirmation',
-                          ],
-                        ],
-                        ['执行中', ['running', 'planning', 'waiting_children']],
-                        ['已完成', ['completed']],
-                      ].map(([label, statuses]) => (
-                        <div key={String(label)}>
-                          <strong>
-                            {visibleTasks.filter((t) => (statuses as string[]).includes(t.status)).length}
-                          </strong>
-                          <span>{label}</span>
-                        </div>
-                      ))}
-                    </div>
-                    {visibleTasks.length ? (
-                      <div className="task-grid">
-                        {visibleTasks
-                          .filter((x) => !x.parentId)
-                          .slice()
-                          .reverse()
-                          .map((t) => (
-                            <div className="task-card-wrap" key={t.id}>
-                              <button
-                                className="task-card"
-                                onClick={() => setPanel({ type: 'task', taskId: t.id })}
-                              >
-                                <Badge status={t.status} />
-                                <h3>{t.goal}</h3>
-                                <p>{state.agents.find((a) => a.id === t.agentId)?.name ?? '多成员协作'}</p>
-                                {t.plan.length > 0 && (
-                                  <small>
-                                    {t.plan.filter((p) => p.status === 'completed').length} / {t.plan.length}{' '}
-                                    个计划步骤
-                                  </small>
-                                )}
-                              </button>
-                              <IconButton
-                                title="删除任务"
-                                onClick={() => setPanel({ type: 'deleteTask', id: t.id })}
-                              >
-                                <Trash2 size={16} />
-                              </IconButton>
-                            </div>
-                          ))}
-                      </div>
-                    ) : (
-                      <Empty
-                        title="把想法变成可追踪的任务"
-                        detail="在输入框勾选“发布任务”，由 AI 安排计划和执行。"
-                      />
-                    )}
-                  </div>
+                  <TaskOverview items={taskGroups[source]} open={openTask} notifications={notifications} filtered={!!query.trim() || source !== 'all'}
+                    remove={requestTaskDeletion} />
                 ) : c ? (
                   <Chat
-                    openGit={(id) => { setGitTarget({ id }); setNav('git'); }}
+                    openGit={(id, branch) => { setGitTarget({ id, branch, request: performance.now() }); setNav('git'); }}
                     drafts={drafts}
                     key={c.id}
                     state={state}
@@ -821,7 +1042,8 @@ export function App() {
       {state?.settings.onboarded && panel && (
         <Modal
           wide={['settings', 'group', 'search', 'task'].includes(panel.type)}
-          className={panel.type === 'task' ? 'task-modal' : panel.type === 'settings' ? 'settings-modal' : ''}
+          hideHeader={panel.type === 'settings'}
+          className={panel.type === 'task' ? 'task-modal' : panel.type === 'desktopTask' ? 'desktop-task-modal' : panel.type === 'settings' ? 'settings-modal' : ''}
           title={
             {
               agent: panel.type === 'agent' && panel.id ? '编辑 AI 联系人' : '添加 AI 联系人',
@@ -834,6 +1056,7 @@ export function App() {
               settings: '设置',
               memory: '长期记忆',
               task: '任务与执行过程',
+              desktopTask: '桌面端委派详情',
               deleteTask: '删除任务',
               search: '聊天记录搜索',
               delete: '删除联系人',
@@ -867,7 +1090,17 @@ export function App() {
               }}
             />
           )}
-          {panel.type === 'settings' && <SettingsPanel state={state} act={act} initial={panel.tab} />}
+          {panel.type === 'settings' && (
+            <SettingsPanel
+              state={state}
+              act={act}
+              initial={panel.tab}
+              autoOpenPair={panel.autoOpenPair}
+              onClose={() => {
+                if (!importing && !deletingTask) setPanel(undefined);
+              }}
+            />
+          )}
           {panel.type === 'memory' && (
             <MemoryPanel
               state={state}
@@ -882,20 +1115,23 @@ export function App() {
               state={state}
               taskId={panel.taskId}
               runId={panel.runId}
-              onDelete={(id) => setPanel({ type: 'deleteTask', id })}
+              onDelete={(id) => setPanel({ type: 'deleteTask', source: 'chat', id })}
               act={act}
             />
           )}
+          {panel.type === 'desktopTask' && (desktopTask ? (
+            <AcpTaskDetail key={desktopTask.id} task={desktopTask} state={state} actorId={taskActor}
+              onDelete={() => setPanel({ type: 'deleteTask', source: 'desktop', id: desktopTask.id })}
+              open={record => { setPanel(undefined); setDesktopTarget({ id: record.id }); setNav('terminals'); }}
+              openChat={id => { setPanel(undefined); openChat(id); }}
+              showChatTask={taskId => setPanel({ type: 'task', taskId })} />
+          ) : <p className="muted">该委派任务已删除。</p>)}
           {panel.type === 'deleteTask' && (
             <div className="form-content">
               {deletionTarget ? (
                 <>
-                  <p className="task-delete-goal">{deletionTarget.goal}</p>
-                  <p className="muted">
-                    {deletionAllowed
-                      ? '将删除任务及其子任务，并丢弃关联的待投递消息。聊天记录、执行记录和文件会保留。'
-                      : '这项任务还有成员正在执行或排队，请先在任务详情中停止任务。'}
-                  </p>
+                  <p className="task-delete-goal">{deletionTarget.title}</p>
+                  <p className="muted">{deletionTarget.blocked ?? deletionTarget.description}</p>
                 </>
               ) : (
                 <p>该任务已删除。</p>
@@ -906,11 +1142,12 @@ export function App() {
                 </button>
                 <button
                   className="danger"
-                  disabled={deletingTask || !deletionAllowed}
+                  disabled={deletingTask || !deletionTarget || !!deletionTarget.blocked}
                   onClick={async () => {
+                    if (!deletionTarget || deletionTarget.blocked) return;
                     setDeletingTask(true);
                     try {
-                      if (await act('task.delete', panel.id)) setPanel(undefined);
+                      if (await act(deletionTarget.method, deletionTarget.id)) setPanel(undefined);
                     } finally {
                       setDeletingTask(false);
                     }
@@ -986,6 +1223,35 @@ export function App() {
         />
       )}
       {state && <UpdateNotice update={state.update} currentVersion={state.appVersion} act={act} />}
+      {remoteDirectoryOpen && (
+        <Modal title="选择远程工作目录" onClose={() => closeRemoteDirectory(null)}>
+          <div className="remote-directory-picker">
+            <div className="remote-directory-path">
+              <button disabled={!remoteDirectoryPath} title="返回上级目录" onClick={() => {
+                const separator = remoteDirectoryPath.includes('\\') ? '\\' : '/';
+                const trimmed = remoteDirectoryPath.replace(/[\\/]+$/, '');
+                const split = trimmed.lastIndexOf(separator);
+                if (separator === '\\' && /^[A-Za-z]:\\[^\\]+$/.test(remoteDirectoryPath)) setRemoteDirectoryPath(remoteDirectoryPath.slice(0, 3));
+                else setRemoteDirectoryPath(split <= (separator === '\\' ? 1 : 0) ? '' : trimmed.slice(0, split));
+              }}><ChevronLeft size={15} /> 上一级</button>
+              <span>{remoteDirectoryPath || '此电脑 / 根目录'}</span>
+            </div>
+            {remoteDirectoryLoading ? <p className="muted">正在读取目录…</p> : remoteDirectories.length ? (
+              <div className="remote-directory-list">
+                {remoteDirectories.map((entry) => (
+                  <button key={entry.path} onClick={() => setRemoteDirectoryPath(entry.path)}>
+                    <FolderOpen size={16} /> {entry.name}
+                  </button>
+                ))}
+              </div>
+            ) : <p className="muted">此目录下没有子文件夹。</p>}
+            <div className="button-row">
+              <button onClick={() => closeRemoteDirectory(null)}>取消</button>
+              <button className="primary" disabled={!remoteDirectoryPath || remoteDirectoryLoading} onClick={() => closeRemoteDirectory(remoteDirectoryPath)}>选择此目录</button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </>
   );
 }
@@ -1010,7 +1276,7 @@ function Chat({
   state: Snapshot;
   conversation: Conversation;
   drafts: Map<string, ChatDraftEntry>;
-  openGit: (id: string) => void;
+  openGit: (id: string, branch?: string) => void;
   act: Act;
   open: (panel: Panel) => void;
   showAgentCard: OpenAgentCard;
@@ -1024,6 +1290,7 @@ function Chat({
     drafts.set(c.id, created);
     return created;
   });
+  const pluginKey = selectionKey(state, { conversationId: c.id });
   const sending = useSyncExternalStore(draftEntry.subscribe, () => draftEntry.read().sending);
   const hasDraftFiles = useSyncExternalStore(draftEntry.subscribe, () => draftEntry.read().draft.attachments.length > 0);
   const [editorReset, resetEditor] = useState(0);
@@ -1031,6 +1298,7 @@ function Chat({
   const [rewinding, setRewinding] = useState(false);
   const [avatarMenu, setAvatarMenu] = useState<{ id: string; x: number; y: number }>();
   const [memberQuery, setMemberQuery] = useState('');
+  const [exporting, setExporting] = useState(false);
   const membersTrigger = useRef<HTMLButtonElement>(null);
   function avatarContext(e: React.MouseEvent, id: string) {
     if (id === 'user') return;
@@ -1122,8 +1390,8 @@ function Chat({
       const result = await act('attachment.clipboard', { remaining: replyTo ? 0 : 10 - attachments.length });
       if (result?.attachments?.length) appendFiles(result.attachments);
       else if (result?.text) {
-        const current = draftEntry.read().draft.text;
-        draftEntry.edit({ text: current.slice(0, start) + result.text + current.slice(end) });
+        const current = draftEntry.read().draft;
+        draftEntry.edit(replaceDraftRange(current.text, current.agentMentions, start, end, result.text));
         requestAnimationFrame(() => {
           input.current?.focus();
           input.current?.setSelectionRange(start + result.text.length, start + result.text.length);
@@ -1155,7 +1423,7 @@ function Chat({
     (t) =>
       t.conversationId === c.id &&
       !t.parentId &&
-      ['review', 'blocked', 'waiting_children'].includes(t.status) &&
+      ['review', 'blocked', 'waiting_children', 'failed', 'interrupted'].includes(t.status) &&
       !taskHasWork(state, taskTree(state, t.id)),
   );
   const interactions = state.interactions.filter(
@@ -1238,9 +1506,9 @@ function Chat({
   return (
     <div className="chat-layout">
       {rewind && (
-        <Modal title="撤回到此" className="rewind-modal" onClose={() => { if (!rewinding) setRewind(undefined); }}>
+        <Modal title="修改并重发" className="rewind-modal" onClose={() => { if (!rewinding) setRewind(undefined); }}>
           <div className="rewind-body">
-            <p>将移除这条消息和之后的 {rewind.count} 条消息，清理相关任务记录，并把原消息放回输入框。已执行的文件和终端操作会保留。</p>
+            <p>将移除此条输入和之后的 {rewind.count} 条消息，清理相关任务记录，并把原文恢复到输入框供修改后重发。已执行的文件和终端操作会保留。</p>
             {draftEntry.hasContent() && <p>当前输入框里的草稿会被替换。</p>}
             <div className="row end">
               <button disabled={rewinding} onClick={() => setRewind(undefined)}>取消</button>
@@ -1252,10 +1520,11 @@ function Chat({
                 setRewinding(false);
                 setRewind(undefined);
                 if (restored) {
-                  draftEntry.edit({ ...restored, replyTo: undefined });
+                  const { inlineMentions, ...draft } = restored;
+                  draftEntry.edit({ ...draft, ...restoreChatMentions(restored, mentionName), replyTo: undefined });
                   resetEditor(value => value + 1);
                 }
-              }}>确认撤回</button>
+              }}>恢复并编辑</button>
             </div>
           </div>
         </Modal>
@@ -1479,7 +1748,7 @@ function Chat({
                         data-timeline-row
                         type="button"
                         className="latest-tool-summary"
-                        title="查看本次执行过程"
+                        title={chatTimestamp(entry.trace.at) + ' · 查看本次执行过程'}
                         onClick={() => open({ type: 'task', runId: run.id })}
                       >
                         <TerminalSquare size={14} />
@@ -1505,12 +1774,17 @@ function Chat({
                 const senderName =
                   m.sender === 'user' ? userName(c, state.settings.userProfile) : m.senderName;
                 const delivery = state.deliveries.filter((x) => x.messageId === m.id);
+                const taskIds = m.sender === 'user' && m.inlineMentions?.length
+                  ? [...new Set(delivery.flatMap(item => item.taskId ? [item.taskId] : []))]
+                  : m.taskId ? [m.taskId] : [];
+                const badges = missingMentions(m.text, m.mentions, mentionName, m.inlineMentions);
                 return (
                   <div
                     key={entry.turn.key}
                     data-timeline-row
                     id={`message-${m.id}`}
                     className="message-anchor"
+                    title={chatTimestamp(m.createdAt)}
                     data-reply-run={m.sender === 'agent' && !m.interactionId ? m.runId : undefined}
                   >
                     {timeLabels.has(entry.turn.key) && (
@@ -1555,7 +1829,8 @@ function Chat({
                         <div className="message-body">
                           <small className="sender-name">
                             {senderName}
-                            {m.source?.kind === 'weixin' ? ' · 来自微信' : m.source?.kind === 'feishu' ? ' · 来自飞书' : ''}
+                            {m.desktopCreator && ` · 来自桌面端 ${m.desktopCreator}`}
+                            {m.source?.kind === 'weixin' ? ' · 来自微信' : m.source?.kind === 'feishu' ? ' · 来自飞书' : m.source?.kind === 'qqbot' ? ' · 来自 QQ' : ''}
                           </small>
                           {m.quote && (
                             <button
@@ -1569,15 +1844,17 @@ function Chat({
                             </button>
                           )}
                           <div className="bubble">
-                            {!!missingMentions(m.text, m.mentions, mentionName).length && (
+                            {!!m.capabilityNames?.length && <div className="message-mentions">{m.capabilityNames.map((name,index)=><span key={index}>${name}</span>)}</div>}
+                            {!!badges.length && (
                               <div className="message-mentions">
-                                {missingMentions(m.text, m.mentions, mentionName).map((id) => (
+                                {badges.map((id) => (
                                   <span key={id}>@{mentionName(id)}</span>
                                 ))}
                               </div>
                             )}
                             {m.taskAction && <TaskActionHeader action={m.taskAction} />}
                             <Markdown
+                              inlineMentions={m.inlineMentions}
                               remarkPlugins={[remarkGfm]}
                               components={{
                                 pre: CopyableCode,
@@ -1612,6 +1889,7 @@ function Chat({
                                             quote: m,
                                             text: '',
                                             mentions: [],
+                                            agentMentions: [],
                                             attachments: [],
                                           });
                                           resetEditor(value => value + 1);
@@ -1631,21 +1909,22 @@ function Chat({
                           </div>
                           <TurnHistory messages={entry.turn.earlier} mentionName={mentionName}
                             reveal={!!targetId && entry.turn.earlier.some(item => item.id === targetId)} />
-                          {m.taskId && (
+                          {taskIds.map(taskId => (
                             <button
+                              key={taskId}
                               className="inline-task"
-                              onClick={() => open({ type: 'task', taskId: m.taskId, runId: m.runId })}
+                              onClick={() => open({ type: 'task', taskId, runId: m.runId })}
                             >
                               <ListTodo size={15} />
-                              查看任务与计划{' '}
+                              {taskIds.length > 1 && `@${mentionName(delivery.find(item => item.taskId === taskId)!.agentId)} `}查看任务与计划{' '}
                               <Badge
-                                status={state.tasks.find((x) => x.id === m.taskId)?.status ?? 'pending'}
+                                status={state.tasks.find((x) => x.id === taskId)?.status ?? 'pending'}
                               />
                             </button>
-                          )}
+                          ))}
                           <div className="message-actions">
                             {m.sender !== 'user' && <CopyButton value={m.text} label="复制消息" />}
-                            {m.sender === 'user' && <IconButton title="撤回到此" disabled={sending || importingFiles} onClick={() => {
+                            {m.sender === 'user' && <IconButton title="修改并重发此输入" disabled={sending || importingFiles} onClick={() => {
                               const subsequent = state.messages.filter(message => message.conversationId === c.id && message.seq > m.seq);
                               setRewind({ message: m, lastSeq: subsequent.reduce((last, message) => Math.max(last, message.seq), m.seq), count: subsequent.length });
                             }}><Undo2 size={14} aria-hidden="true" /></IconButton>}
@@ -1728,12 +2007,12 @@ function Chat({
             onChange={setComposerHeight}
             onSave={(composerHeight) => void act('layout.save', { composerHeight })}
           />
-          <ChatComposer plugins={state.plugins ?? []} draftEntry={draftEntry} conversation={c} input={input} contacts={contacts}
+          <ChatComposer key={pluginKey} pluginKey={pluginKey} draftEntry={draftEntry} conversation={c} input={input} contacts={contacts}
             provider={state.provider} openGit={openGit}
             height={composerHeight} hasKey={state.provider.hasKey} running={runs.length > 0}
             interactions={state.interactions} act={act} importingFiles={importingFiles} draggingFiles={draggingFiles}
             attachmentError={attachmentError} importFiles={importFiles} pasteClipboard={pasteClipboard}
-            pickFiles={pickFiles} mentionName={mentionName} onSent={history.scrollBottom} openSettings={() => open({ type: 'settings' })}
+            pickFiles={pickFiles} onSent={history.scrollBottom} openSettings={() => open({ type: 'settings' })}
             editorReset={editorReset} />
         </div>
         <aside
@@ -1824,12 +2103,31 @@ function Chat({
           <hr />
           {(c.kind === 'group' || c.workspace) && (
             <div className="conversation-workspace">
-              <small>工作空间</small>
+              <small>{c.kind === 'group' && !c.scheduleId ? '主工作目录' : '工作空间'}</small>
               <p>{c.workspace || '使用各成员的工作目录'}</p>
               <button onClick={() => void act('conversation.workspace', c.id)}>
                 <FolderOpen size={14} />
                 更换工作空间
               </button>
+              {c.kind === 'group' && c.workspace && !c.scheduleId && (
+                <>
+                  <button
+                    title="清除主目录及附加目录，文件不会删除"
+                    onClick={() => void act('conversation.restoreMemberWorkspaces', c.id)}
+                  >
+                    <RotateCcw size={14} />
+                    恢复各成员工作目录
+                  </button>
+                  <AdditionalWorkspaces
+                    paths={c.additionalWorkspaces ?? []}
+                    onAdd={async () => {
+                      const path = await act('directory.pick');
+                      if (path) await act('conversation.additionalWorkspace', { id: c.id, path });
+                    }}
+                    onRemove={(path) => void act('conversation.additionalWorkspace', { id: c.id, path, remove: true })}
+                  />
+                </>
+              )}
             </div>
           )}
           {c.kind === 'group' && (
@@ -1878,10 +2176,27 @@ function Chat({
             );
           })}
           <hr />
-          <button className="archive-conversation" onClick={() => void act('conversation.archive', c.id)}>
-            <Archive size={17} />
-            归档此会话
-          </button>
+          <div className="conversation-actions">
+            <button
+              disabled={exporting || !messages.length}
+              title={messages.length ? '导出为 Markdown，附件仅包含文件名' : '暂无可导出的消息'}
+              onClick={async () => {
+                setExporting(true);
+                try {
+                  await act('conversation.exportMarkdown', c.id);
+                } finally {
+                  setExporting(false);
+                }
+              }}
+            >
+              <Download size={17} />
+              {exporting ? '正在导出…' : '导出会话'}
+            </button>
+            <button className="archive-conversation" onClick={() => void act('conversation.archive', c.id)}>
+              <Archive size={17} />
+              归档此会话
+            </button>
+          </div>
           <p className="muted">归档后可在设置 → 数据管理 → 归档数据恢复。</p>
           <h4>会话规则</h4>
           <p className="muted">

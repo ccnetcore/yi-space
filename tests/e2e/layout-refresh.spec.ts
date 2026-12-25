@@ -225,7 +225,7 @@ test('attachment space, fixed command icons, scrollable tasks, saved pane widths
     await expect(page.getByRole('button', { name: '聊天', exact: true })).toBeVisible();
     expect((await snapshot(page)).settings.panelWidths).toEqual(widths);
     expect((await snapshot(page)).conversations.find((c) => c.id === 'group')?.archivedAt).toBeTruthy();
-    expect((await snapshot(page)).provider.defaultModel).toBe('gpt-6.2-sol');
+    expect((await snapshot(page)).provider.defaultModel).toBe('gpt-6.3-astra');
     expect(errors).toEqual([]);
     writeFileSync(
       'docs/verification/layout-refresh-0.1.26.json',

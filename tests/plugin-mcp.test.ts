@@ -1,17 +1,30 @@
-import { it, expect } from 'vitest';
+import { it, expect, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { CodexRuntime } from '../src/main/runtime/codex-runtime';
+import { ChatAcpRuntime as CodexRuntime } from '../src/main/runtime/chat-acp-runtime';
 import { codexExecutable, waitUntil } from './fixtures/codex-session';
 import { DocsTools } from '../src/main/plugins/tencent-docs';
 
-it('exposes a selected Tencent Docs MCP tool to the real Codex runtime and routes its call', async () => {
+let proxyUrl: string;
+vi.mock('node:child_process', async (importOriginal) => {
+  const child = await importOriginal<typeof import('node:child_process')>();
+  return {
+    ...child,
+    spawn(file: string, args: string[], options: import('node:child_process').SpawnOptions) {
+      if (options.env?.YISPACE_CHAT_ACP) options.env.HTTP_PROXY = proxyUrl;
+      return child.spawn(file, args, options);
+    },
+  };
+});
+
+it('keeps chat MCP off the proxy and routes a Tencent Docs tool call through real Codex', async () => {
   const root = mkdtempSync(join(tmpdir(), 'yi-plugin-mcp-'));
   let rounds = 0,
     calls = 0;
   const advertised: string[] = [];
+  const proxied: string[] = [];
   const server = createServer(async (req, res) => {
     if (req.method !== 'POST') {
       res.writeHead(405).end();
@@ -20,6 +33,11 @@ it('exposes a selected Tencent Docs MCP tool to the real Codex runtime and route
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const data = JSON.parse(Buffer.concat(chunks).toString());
+    if (req.url?.startsWith('http://') && req.url.endsWith('/mcp')) {
+      proxied.push(data.method);
+      res.writeHead(502).end();
+      return;
+    }
     if (req.url === '/mcp') {
       if (req.headers.authorization !== 'local-test') {
         res.writeHead(401).end();
@@ -59,7 +77,8 @@ it('exposes a selected Tencent Docs MCP tool to the real Codex runtime and route
     rounds++;
     const tools = data.tools ?? [];
     advertised.push(...tools.map((t: any) => JSON.stringify(t)));
-    const tool = tools.find(
+    const namespace = tools.find((t: any) => t.type === 'namespace' && t.name === 'mcp__chat');
+    const tool = namespace?.tools.find(
       (t: any) => t.name === (rounds === 1 ? 'tencent_docs_find_tools' : 'tencent_docs_call_tool'),
     );
     const item =
@@ -67,6 +86,7 @@ it('exposes a selected Tencent Docs MCP tool to the real Codex runtime and route
         ? {
             type: 'function_call',
             name: tool.name,
+            namespace: namespace.name,
             arguments: JSON.stringify(
               rounds === 1 ? { query: 'GetMe' } : { tool: 'doc.GetMe', arguments: {} },
             ),
@@ -97,6 +117,7 @@ it('exposes a selected Tencent Docs MCP tool to the real Codex runtime and route
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   const base = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
+  proxyUrl = base;
   const runtime = new CodexRuntime({
     home: join(root, 'home'),
     cwd: root,
@@ -114,6 +135,7 @@ it('exposes a selected Tencent Docs MCP tool to the real Codex runtime and route
   try {
     await runtime.start({ text: 'test', clientId: 'fixture', images: [] });
     await waitUntil(() => done);
+    expect(proxied).toEqual([]);
     expect(advertised.join('\n')).toContain('tencent_docs_find_tools');
     expect(calls).toBe(1);
   } finally {

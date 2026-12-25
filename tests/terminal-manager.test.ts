@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readdirSync, symlinkSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readdirSync, symlinkSync, readFileSync, realpathSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Store } from '../src/main/store';
@@ -85,6 +85,82 @@ it('persists terminal records, isolates engines and rejects missing CLI, and esc
   next.dispose();
   reopened.close();
 });
+it('synchronizes local ACP inputs and their own replies without echoing external turns', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'yi-local-acp-sync-'));
+  const store = new Store(root);
+  const manager = new TerminalManager(store, new LocalTools());
+  try {
+    const { id } = await manager.call('terminal.save', { name: 'sync', workspace: root, engine: 'codex', mode: 'acp' }) as TerminalRecord;
+    const replies: ((text: string) => void)[] = [];
+    const sync = vi.fn();
+    const remote = vi.fn();
+    manager.localAcpTurn = vi.fn(() => sync);
+    (manager as any).acp.set(id, {
+      state: { connected: true },
+      send: async (_prompt: string, _files: unknown[], reply: (text: string) => void) => { replies.push(reply); },
+    });
+    await manager.call('terminal.acp.send', { id, text: 'local' });
+    await manager.call('terminal.acp.send', { id, text: 'external' }, undefined, remote);
+    replies[1]('remote reply');
+    replies[0]('local reply');
+    expect(manager.localAcpTurn).toHaveBeenCalledOnce();
+    expect(sync.mock.calls).toEqual([['input', '我\nlocal'], ['reply', 'local reply']]);
+    expect(remote).toHaveBeenCalledWith('remote reply');
+  } finally {
+    (manager as any).acp.clear();
+    manager.dispose();
+    store.close();
+  }
+});
+
+it('creates exclusively and only deletes confirmed ordinary files under the actual workspace', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'yispace-file-actions-'));
+  const workspace = join(root, 'project');
+  const parent = join(workspace, 'nested');
+  const outside = join(root, 'other');
+  mkdirSync(parent, { recursive: true });
+  mkdirSync(outside);
+  mkdirSync(join(workspace, '.git'));
+  const store = new Store(join(root, 'data'));
+  const manager = new TerminalManager(store, new LocalTools());
+  try {
+    const { id } = await manager.call('terminal.save', { name: 'files', workspace, engine: 'codex' }) as TerminalRecord;
+    const create = (name: string, parent?: string) => manager.call('terminal.file.create', { id, name, parent });
+    const remove = (path: string, confirmed = true) => manager.call('terminal.file.delete', { id, path, confirmed });
+    const name = '[一] new.txt';
+    const target = join(parent, name);
+    expect(await create(name, parent)).toBe(target);
+    expect(readFileSync(target, 'utf8')).toBe('');
+    writeFileSync(target, 'preserved');
+    await expect(create(name, parent)).rejects.toThrow('已存在');
+    await expect(remove(target, false)).rejects.toThrow('确认');
+    await expect(remove(parent)).rejects.toThrow('普通文件');
+    await expect(remove(workspace)).rejects.toThrow('工作区');
+    await expect(create('config', join(workspace, '.git'))).rejects.toThrow('Git');
+    for (const invalid of ['..', '../escape', 'sub/name', 'sub\\name', 'file:stream', 'NUL.txt', 'x.'])
+      await expect(create(invalid)).rejects.toThrow();
+    writeFileSync(join(outside, name), 'outside');
+    for (const [alias, folder] of [['external', outside], ['internal', parent]]) {
+      const link = join(workspace, alias);
+      symlinkSync(folder, link, process.platform === 'win32' ? 'junction' : 'dir');
+      await expect(create('escape', link)).rejects.toThrow('符号链接');
+      await expect(remove(join(link, name))).rejects.toThrow('符号链接');
+      await expect(remove(link)).rejects.toThrow('符号链接');
+      expect(existsSync(join(folder, 'escape'))).toBe(false);
+    }
+    await expect(create('escape', outside)).rejects.toThrow('工作区');
+    await expect(remove(join(outside, name))).rejects.toThrow('工作区');
+    expect(readFileSync(join(outside, name), 'utf8')).toBe('outside');
+    expect(readFileSync(target, 'utf8')).toBe('preserved');
+    await remove(target);
+    expect(existsSync(target)).toBe(false);
+    expect(await create(name)).toBe(join(workspace, name));
+  } finally {
+    await manager.dispose();
+    store.close();
+  }
+});
+
 it('saves workspace text with its encoding and rejects stale, binary and out-of-workspace writes', async () => {
   const root = mkdtempSync(join(tmpdir(), 'yispace-file-edit-'));
   const workspace = join(root, 'project');
@@ -169,6 +245,13 @@ it('persists empty projects, project and session order, and independently ordere
   const create = (name: string, workspace: string) => manager.call('terminal.project.create', {name,workspace}) as Promise<{id:string}>;
   const first = await create('First',firstDir), second = await create('Second',secondDir);
   await expect(create('Duplicate',firstDir)).rejects.toThrow('已有项目');
+  const defaultProject = await manager.call('terminal.project.create', { name: 'Default Home' }) as { id: string; workspace: string };
+  const tildeProject = await manager.call('terminal.project.create', { name: 'Tilde Home', workspace: '~' }) as { id: string; workspace: string };
+  expect(defaultProject.workspace).toBe(realpathSync(homedir()));
+  expect(tildeProject.workspace).toBe(realpathSync(homedir()));
+  expect(tildeProject.id).not.toBe(defaultProject.id);
+  await manager.call('terminal.project.delete', defaultProject.id);
+  await manager.call('terminal.project.delete', tildeProject.id);
   const session = () => manager.call('terminal.session.create', {projectId:first.id,mode:'terminal'}) as Promise<TerminalRecord>;
   const a=await session(), b=await session(), c=await session();
   await manager.call('terminal.project.reorder',{id:second.id,targetId:first.id});

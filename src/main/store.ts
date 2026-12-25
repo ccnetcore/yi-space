@@ -3,11 +3,13 @@ import { mkdirSync, copyFileSync, existsSync } from 'node:fs';
 import { basename, join, normalize } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { syncScheduleHistory } from './schedules';
+import { syncChatDelegations } from './chat-delegations';
 import { migrateTerminalCommand } from '../shared/terminal-command';
 import { randomUUID } from 'node:crypto';
 import { builtinPlugins } from '../shared/plugins';
 import type { AppState, Conversation, Message, Task } from '../shared/types';
 import { liveStatuses } from '../shared/types';
+import { canDeleteTask, taskTree } from '../shared/task-state';
 import { reconcileTaskStates } from './task-state';
 import { databasePath } from './data-paths';
 import { defaultUserProfile } from '../shared/profile';
@@ -32,6 +34,7 @@ const tables = [
   'handoffs',
   'terminalProjects',
   'terminals',
+  'acpTasks',
   'repositories',
   'schedules',
   'plugins',
@@ -50,6 +53,11 @@ export function emptyState(root: string): AppState {
       hasKey: false,
     },
     settings: {
+      desktopAcpDefaults: {
+        codex: { model: 'default', reasoningEffort: 'default' },
+        claudeCode: { model: 'default', reasoningEffort: 'default' },
+        antigravity: { model: 'default', reasoningEffort: 'default' },
+      },
       updateSource: 'default',
       onboarded: false,
       workspaceRoot: join(root, 'workspaces'),
@@ -74,16 +82,19 @@ export function emptyState(root: string): AppState {
     handoffs: [],
     terminalProjects: [],
     terminals: [],
+    acpTasks: [],
     repositories: [],
     schedules: [],
   };
 }
-export function terminalProjectFor(state: AppState, workspace: string, name?: string) {
+export function terminalProjectFor(state: AppState, workspace: string, name?: string, allowDuplicate = false) {
   const key = (path: string) => normalize(path).replace(/[\\/]+$/, '').toLowerCase();
-  const existing = state.terminalProjects.find(p => key(p.workspace) === key(workspace));
-  if (existing) {
-    if (name) throw new Error('此工作目录已有项目「' + existing.name + '」');
-    return existing;
+  if (!allowDuplicate) {
+    const existing = state.terminalProjects.find(p => key(p.workspace) === key(workspace));
+    if (existing) {
+      if (name) throw new Error('此工作目录已有项目「' + existing.name + '」');
+      return existing;
+    }
   }
   const project = { id: id(), workspace, name: name ?? (basename(workspace) || workspace), listOrder: state.terminalProjects.length };
   state.terminalProjects.push(project);
@@ -134,6 +145,7 @@ export class Store extends EventEmitter {
     this.current = emptyState(root);
     this.db.exec('CREATE TABLE IF NOT EXISTS terminalProjects (id TEXT PRIMARY KEY, data TEXT NOT NULL CHECK(json_valid(data)))');
     this.db.exec('CREATE TABLE IF NOT EXISTS plugins (id TEXT PRIMARY KEY, data TEXT NOT NULL CHECK(json_valid(data)))');
+    this.db.exec('CREATE TABLE IF NOT EXISTS acpTasks (id TEXT PRIMARY KEY, data TEXT NOT NULL CHECK(json_valid(data)))');
     for (const name of tables)
       (this.current[name] as unknown[]) = this.db
         .prepare(`SELECT data FROM ${name}`)
@@ -144,10 +156,14 @@ export class Store extends EventEmitter {
       if (row) (this.current[name] as unknown) = { ...this.current[name], ...JSON.parse(row.data as string) };
     }
     this.mutate((s) => {
+      const groups = new Set(s.settings.gitProjectGroups);
+      for (const repo of s.repositories) if (repo.project) groups.add(repo.project);
+      s.settings.gitProjectGroups = [...groups];
       for (const plugin of builtinPlugins()) if (!s.plugins.some(p => p.id === plugin.id)) s.plugins.push(plugin);
       for (const terminal of s.terminals) {
         migrateTerminalCommand(terminal);
-        terminal.projectId = terminalProjectFor(s, terminal.workspace).id;
+        if (!s.terminalProjects.some(project => project.id === terminal.projectId))
+          terminal.projectId = terminalProjectFor(s, terminal.workspace).id;
       }
       // Only fixed official routes are allowed; old editable URLs are discarded.
       const legacySettings = s.settings as typeof s.settings & { updateUrl?: unknown; autoUpdate?: unknown };
@@ -228,7 +244,7 @@ export class Store extends EventEmitter {
     const runs = this.current.runs.slice();
     runs[index] = updated;
     this.current = { ...this.current, runs };
-    this.emit('changed');
+    this.emit('changed', []);
   }
   // The initial item and its lifecycle changes use mutate(). Subsequent chunks
   // only change its text and timestamps; do not serialize unrelated history.
@@ -270,13 +286,15 @@ export class Store extends EventEmitter {
       throw error;
     }
     this.current = next;
-    this.emit('changed');
+    this.emit('changed', [table], run.conversationId);
     return true;
   }
   mutate<T>(fn: (state: AppState) => T): T {
     const next = structuredClone(this.current);
     const result = fn(next);
     syncScheduleHistory(next);
+    const chatResultReady = syncChatDelegations(next);
+    const changed = new Set<string>();
     this.db.exec('BEGIN IMMEDIATE');
     try {
       for (const name of tables) {
@@ -286,25 +304,33 @@ export class Store extends EventEmitter {
         );
         for (const row of next[name]) {
           const json = JSON.stringify(row);
-          if (before.get(row.id) !== json) upsert.run(row.id, json);
+          if (before.get(row.id) !== json) {
+            changed.add(name);
+            upsert.run(row.id, json);
+          }
           before.delete(row.id);
         }
+        if (before.size) changed.add(name);
         const remove = this.db.prepare(`DELETE FROM ${name} WHERE id=?`);
         for (const rowId of before.keys()) remove.run(rowId);
       }
-      for (const name of ['provider', 'settings'] as const)
+      for (const name of ['provider', 'settings'] as const) {
+        const json = JSON.stringify(next[name]);
+        if (json !== JSON.stringify(this.current[name])) changed.add(name);
         this.db
           .prepare(
             'INSERT INTO metadata(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data',
           )
-          .run(name, JSON.stringify(next[name]));
+          .run(name, json);
+      }
       this.db.exec('COMMIT');
     } catch (error) {
       this.db.exec('ROLLBACK');
       throw error;
     }
     this.current = next;
-    this.emit('changed');
+    if (chatResultReady) this.emit('chat-task-result');
+    this.emit('changed', [...changed]);
     return result;
   }
   backup(destination?: string) {
@@ -336,6 +362,27 @@ export function pruneIdleQueues(s: AppState, only?: ReadonlySet<string>) {
     ...s.runs.filter((r) => liveStatuses.includes(r.status)).map((r) => queueId(r.conversationId, r.agentId)),
   ]);
   s.queues = s.queues.filter((q) => (only && !only.has(q.id)) || busy.has(q.id));
+}
+export function deleteChatTask(s: AppState, taskId: string) {
+  if (s.acpTasks.some(item => item.chat?.taskId === taskId)) throw new Error('请在独立任务中删除对应的桌面端委派');
+  const task = s.tasks.find((t) => t.id === taskId);
+  if (!task) throw new Error('任务已删除或不存在');
+  if (task.parentId) throw new Error('请在任务中心删除整个任务');
+  if (!canDeleteTask(s, task)) throw new Error('任务仍在执行或排队，请先停止任务');
+  const ids = taskTree(s, task.id);
+  s.tasks = s.tasks.filter((t) => !ids.has(t.id));
+  s.handoffs = s.handoffs.filter((h) => !ids.has(h.rootTaskId) && !ids.has(h.parentTaskId));
+  for (const message of s.messages) if (message.taskId && ids.has(message.taskId)) delete message.taskId;
+  for (const run of s.runs) if (run.taskId && ids.has(run.taskId)) delete run.taskId;
+  const affectedQueues = new Set<string>();
+  for (const delivery of s.deliveries) {
+    if (!delivery.taskId || !ids.has(delivery.taskId)) continue;
+    affectedQueues.add(queueId(delivery.conversationId, delivery.agentId));
+    if (['queued', 'failed', 'uncertain'].includes(delivery.state)) delivery.state = 'discarded';
+    delete delivery.taskId;
+  }
+  pruneIdleQueues(s, affectedQueues);
+  return true;
 }
 export function addMessage(s: AppState, data: Omit<Message, 'id' | 'seq' | 'createdAt'>): Message {
   const conversation = s.conversations.find((x) => x.id === data.conversationId);

@@ -106,12 +106,14 @@ function PaneContent({ host }: { host?: HTMLDivElement }) {
   return <div className="dock-content" ref={slot} />;
 }
 
-export function WorkspaceDock({ tabs, selected, open, close, rename, deleteSession, reorderSessions, sessionId, render, empty }: {
+export function WorkspaceDock({ tabs, selected, open, close, rename, archiveSession, batchArchive, deleteSession, reorderSessions, sessionId, render, empty }: {
   tabs: WorkTab[];
   selected?: string;
   open: (tab: WorkTab) => void;
   close: (keys: string[], group: WorkTab[]) => void;
   rename: (tab: WorkTab) => void;
+  archiveSession?: (record: TerminalRecord) => void;
+  batchArchive?: (id: string) => void;
   deleteSession: (record: TerminalRecord) => void;
   reorderSessions: (key: string, target: string) => void;
   sessionId: (tab?: WorkTab) => string | undefined;
@@ -183,7 +185,7 @@ export function WorkspaceDock({ tabs, selected, open, close, rename, deleteSessi
     return (
       <section key={node.id} className="dock-group" data-group={node.id} data-active={activeGroup} aria-label="标签组">
         <WorkspaceTabs tabs={groupTabs} selected={node.active} open={open} rename={rename}
-          close={keys => close(keys, groupTabs)} sessionId={sessionId(activeTab)} deleteSession={deleteSession}
+          close={keys => close(keys, groupTabs)} sessionId={sessionId(activeTab)} archiveSession={archiveSession} batchArchive={batchArchive} deleteSession={deleteSession}
           move={(key, at) => move(key, node.id, 'center', at)}
           split={(key, side) => move(key, node.id, side)}
           drag={drag}

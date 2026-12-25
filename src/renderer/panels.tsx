@@ -15,19 +15,29 @@ import {
   Github,
   ExternalLink,
   MessageSquare,
+  Cpu,
+  MonitorSmartphone,
+  FolderCog,
+  Palette,
+  Database,
+  ScrollText,
+  Info,
 } from 'lucide-react';
-import type { Agent, Conversation, Memory, Snapshot } from '../shared/types';
-import { defaultGroupName } from '../shared/conversation';
+import type { Agent, Conversation, Memory, Settings, Snapshot } from '../shared/types';
+import { defaultGroupName, MAX_ADDITIONAL_WORKSPACES } from '../shared/conversation';
 import { Avatar, IconButton, Modal, type Act } from './ui';
 import { CopyButton } from './copy-button';
 import { ConversationAvatar } from './conversation-avatar';
+import { ArchivedConversations } from './session-archive';
 import { LogsPanel } from './logs-panel';
 import { ModelInput } from './model-input';
-import { modelChoices, usesYxCatalog } from '../shared/model-catalog';
+import { modelChoices, savedCustomModelIds, usesYxCatalog } from '../shared/model-catalog';
 import { AgentModelsDialog } from './agent-models-dialog';
 import { ContextLimitInput, modelContextLimit } from './context-limit';
 import { ReasoningSelect } from './reasoning-select';
+import { engineIds, workEngines, type WorkEngine } from '../shared/work-engines';
 import { UpdatePanel } from './update-panel';
+import { HostsSettings } from './hosts-settings';
 import { FEEDBACK_URL } from '../shared/update-source';
 import { DEFAULT_REASONING_EFFORT, type ReasoningEffort } from '../shared/reasoning';
 import { avatarPresets, defaultAvatar } from '../shared/presets';
@@ -67,11 +77,7 @@ export function ProviderForm({
   const official = usesYxCatalog(base);
   const sameBase = base.replace(/\/+$/, '') === p.baseUrl;
   const catalogIds = new Set(official ? p.yxCatalog?.models.map((item) => item.id) : []);
-  const excluded = new Set(official ? p.yxCatalog?.unsupported : []);
-  const savedCustom = sameBase
-    ? (p.customModels ?? p.models.filter((id) => (!official || id !== BUILTIN_DEFAULT_MODEL) && !catalogIds.has(id)))
-        .filter((id) => !excluded.has(id))
-    : [];
+  const savedCustom = sameBase ? savedCustomModelIds(p) : [];
   const customText = customDraft ?? savedCustom.join('\n');
   const customIds = [...new Set(customText.split('\n').map((id) => id.trim()).filter(Boolean))];
   const discovered = fetched ?? (sameBase ? p.models.filter((id) => !savedCustom.includes(id)) : []);
@@ -121,7 +127,7 @@ export function ProviderForm({
     setBusy(false);
     if (ok) {
       setKey('');
-      setMessage('已保存，联系人可单独选择模型。');
+      setMessage(first ? '已保存，联系人可单独选择模型。' : '已保存。可在 ACP 桌面端的自定义模型库中选择这些 ID。');
       onDone?.();
     }
   };
@@ -244,9 +250,10 @@ export function ProviderForm({
           <textarea
             rows={3}
             value={customText}
-            placeholder="填写支持 Responses 的模型 ID"
+            placeholder="每行填写一个模型 ID"
             onChange={(e) => setCustomDraft(e.target.value)}
           />
+          <small>ACP 桌面端使用当前工具的账号和连接验证这些 ID，无需设为默认模型。</small>
         </label>
       )}
       {!first && (
@@ -262,8 +269,7 @@ export function ProviderForm({
             onChange={(e) => setRequestRetries(e.target.value)}
           />
           <small>
-            可设 0–{MAX_REQUEST_RETRIES} 次，0 次关闭。前 5 次间隔 1 秒，此后依次等待 2、4、8、16
-            秒，每次翻倍。
+            可设 0–{MAX_REQUEST_RETRIES} 次，0 次关闭。请求失败或响应流中断时，Codex 按原生策略重试。
           </small>
         </label>
       )}
@@ -512,6 +518,30 @@ export function AgentForm({
   );
 }
 
+export function AdditionalWorkspaces({ paths, onAdd, onRemove, disabled }: {
+  paths: string[];
+  onAdd: () => void;
+  onRemove: (path: string) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <div className="additional-workspaces">
+      {paths.map((path) => (
+        <div key={path}>
+          <span title={path}>{path}</span>
+          <IconButton title={'移除附加工作目录：' + path} disabled={disabled} onClick={() => onRemove(path)}>
+            <X size={14} />
+          </IconButton>
+        </div>
+      ))}
+      <button type="button" disabled={disabled || paths.length >= MAX_ADDITIONAL_WORKSPACES} onClick={onAdd}>
+        <Plus size={14} />
+        添加附加工作目录
+      </button>
+    </div>
+  );
+}
+
 export function GroupForm({
   state,
   conversation,
@@ -530,6 +560,7 @@ export function GroupForm({
   const [selected, setSelected] = useState<string[]>([]);
   const [leader, setLeader] = useState(conversation?.leaderId ?? '');
   const [workspace, setWorkspace] = useState('');
+  const [additionalWorkspaces, setAdditionalWorkspaces] = useState<string[]>([]);
   const [source, setSource] = useState<CodexSessionPreview>();
   const [picking, setPicking] = useState(false);
   const [query, setQuery] = useState('');
@@ -566,7 +597,11 @@ export function GroupForm({
         onBusy(true);
         const c = await act('conversation.saveGroup', {
           id: conversation?.id,
-          ...(!conversation && { workspace: workspace || undefined, sourceKey: source?.session.key }),
+          ...(!conversation && {
+            workspace: workspace || undefined,
+            additionalWorkspaces: additionalWorkspaces.length ? additionalWorkspaces : undefined,
+            sourceKey: source?.session.key,
+          }),
           members: resultingMembers,
           leaderId: resultingLeader,
           ...(conversation ? { avatar: conversation.avatar } : {}),
@@ -686,13 +721,16 @@ export function GroupForm({
         {!conversation && (
           <div className="group-create-options">
             <div>
-              <small>工作空间 · 选填</small>
+              <small>主工作目录 · 共享串行（选填）</small>
               <button
                 type="button"
                 disabled={saving}
                 onClick={async () => {
                   const path = await act('directory.pick');
-                  if (path) setWorkspace(path);
+                  if (path) {
+                    setWorkspace(path);
+                    setAdditionalWorkspaces((paths) => paths.filter((item) => item !== path));
+                  }
                 }}
                 title={workspace || (source?.workspaceExists ? source.session.cwd : '')}
               >
@@ -700,11 +738,26 @@ export function GroupForm({
                 <span>{workspace || (source?.workspaceExists ? source.session.cwd : '选择文件夹')}</span>
               </button>
               {workspace && (
-                <IconButton title="清除工作空间" onClick={() => setWorkspace('')}>
+                <IconButton title="清除全部工作目录" disabled={saving} onClick={() => {
+                  setWorkspace('');
+                  setAdditionalWorkspaces([]);
+                }}>
                   <X size={14} />
                 </IconButton>
               )}
             </div>
+            {workspace && (
+              <AdditionalWorkspaces
+                paths={additionalWorkspaces}
+                disabled={saving}
+                onAdd={async () => {
+                  const path: string | undefined = await act('directory.pick');
+                  if (path && path !== workspace)
+                    setAdditionalWorkspaces((paths) => paths.includes(path) ? paths : [...paths, path]);
+                }}
+                onRemove={(path) => setAdditionalWorkspaces((paths) => paths.filter((item) => item !== path))}
+              />
+            )}
             <div>
               <small>聊天历史 · 选填</small>
               <button type="button" disabled={saving} onClick={() => setPicking(true)}>
@@ -861,174 +914,312 @@ export function SettingsPanel({
   state,
   act,
   initial = 'provider',
+  autoOpenPair = false,
+  onClose,
 }: {
   state: Snapshot;
   act: Act;
   initial?: string;
+  autoOpenPair?: boolean;
+  onClose?: () => void;
 }) {
   const [tab, setTab] = useState(initial);
   const [settings, setSettings] = useState({ ...state.settings });
   const [notice, setNotice] = useState('');
   const [confirm, setConfirm] = useState('');
   const [purge, setPurge] = useState(false);
+  useEffect(() => setTab(initial), [initial]);
   const save = async () => {
-    const {workspaceRoot, concurrency, theme, fontSize, terminalFontSize} = settings;
-    if (await act('settings.save', {workspaceRoot, concurrency, theme, fontSize, terminalFontSize})) setNotice('设置已保存');
+    const { workspaceRoot, concurrency, theme, fontSize, terminalFontSize } = settings;
+    const desktopAcpDefaults = Object.fromEntries(engineIds.map(engine => [engine,
+      settings.desktopAcpDefaults?.[engine] ?? { model: 'default', reasoningEffort: 'default' },
+    ])) as NonNullable<Settings['desktopAcpDefaults']>;
+    if (await act('settings.save', { workspaceRoot, concurrency, theme, fontSize, terminalFontSize, desktopAcpDefaults }))
+      setNotice('设置已保存');
+  };
+  const updateDesktopAcpDefault = (engine: WorkEngine, value: Partial<{ model: string; reasoningEffort: ReasoningEffort }>) => {
+    const current = settings.desktopAcpDefaults?.[engine] ?? { model: 'default', reasoningEffort: 'default' as const };
+    setSettings({
+      ...settings,
+      desktopAcpDefaults: { ...settings.desktopAcpDefaults, [engine]: { ...current, ...value } },
+    });
   };
   const tabs = [
-    ['provider', '模型供应商'],
-    ['directory', '默认目录'],
-    ['appearance', '外观'],
-    ['data', '数据管理'],
-    ['logs', '日志'],
-    ['about', '下载与更新'],
-    ['contact', '问题与反馈'],
+    { id: 'provider', name: '模型供应商', icon: <Cpu size={17} aria-hidden="true" /> },
+    { id: 'desktopAcp', name: '桌面端工具', icon: <MonitorSmartphone size={17} aria-hidden="true" /> },
+    { id: 'hosts', name: 'YiSpace 主机', icon: <MonitorSmartphone size={17} aria-hidden="true" /> },
+    { id: 'directory', name: '默认目录', icon: <FolderCog size={17} aria-hidden="true" /> },
+    { id: 'appearance', name: '外观', icon: <Palette size={17} aria-hidden="true" /> },
+    { id: 'data', name: '数据管理', icon: <Database size={17} aria-hidden="true" /> },
+    { id: 'logs', name: '日志', icon: <ScrollText size={17} aria-hidden="true" /> },
+    { id: 'about', name: '下载与更新', icon: <Info size={17} aria-hidden="true" /> },
+    { id: 'contact', name: '问题与反馈', icon: <MessageSquare size={17} aria-hidden="true" /> },
   ];
+  const currentTab = tabs.find((x) => x.id === tab);
   return (
     <div className="settings-layout">
-      <aside>
-        {tabs.map(([id, name]) => (
-          <button
-            key={id}
-            className={tab === id ? 'selected' : ''}
-            onClick={() => {
-              setTab(id);
-              setNotice('');
-            }}
-          >
-            {name}
-          </button>
-        ))}
-      </aside>
-      <div className="settings-content">
-        <h2>{tabs.find((x) => x[0] === tab)?.[1]}</h2>
-        {tab === 'provider' && <ProviderForm state={state} act={act} />}
-        {tab === 'logs' && <LogsPanel act={act} />}
-        {tab === 'directory' && (
-          <>
-            <label>
-              新联系人的默认工作目录
-              <div className="input-action">
-                <input
-                  value={settings.workspaceRoot}
-                  onChange={(e) => setSettings({ ...settings, workspaceRoot: e.target.value })}
-                />
-                <button
-                  onClick={async () => {
-                    const path = await act('directory.pick');
-                    if (path) setSettings({ ...settings, workspaceRoot: path });
-                  }}
-                >
-                  选择
-                </button>
-              </div>
-            </label>
-            <p className="muted">每位联系人使用独立的 ID 子目录。已有联系人的目录保持不变。</p>
-            <label>
-              最多同时执行的 Agent
-              <input
-                type="number"
-                min={1}
-                max={8}
-                value={settings.concurrency}
-                onChange={(e) => setSettings({ ...settings, concurrency: Number(e.target.value) })}
-              />
-            </label>
-            <p className="muted">
-              默认 3 个。相同或包含关系的工作目录会串行执行。等待你回复的 Agent 释放执行名额，但保留目录占用。
-            </p>
-            <button className="primary" onClick={() => void save()}>
-              保存设置
-            </button>
-          </>
-        )}
-        {tab === 'appearance' && (
-          <>
-            <label>
-              外观
-              <select
-                value={settings.theme}
-                onChange={(e) => setSettings({ ...settings, theme: e.target.value as typeof settings.theme })}
-              >
-                <option value="dark">深色模式</option>
-                <option value="light">浅色模式</option>
-                <option value="system">跟随系统</option>
-              </select>
-            </label>
-            <label>
-              字体大小 · {settings.fontSize}px
-              <input
-                type="range"
-                min={12}
-                max={20}
-                value={settings.fontSize}
-                onChange={(e) => setSettings({ ...settings, fontSize: Number(e.target.value) })}
-              />
-            </label>
-            <label>
-              终端字体大小 · {settings.terminalFontSize ?? 16}px
-              <input type="range" min={10} max={32} value={settings.terminalFontSize ?? 16}
-                onChange={(e) => setSettings({ ...settings, terminalFontSize: Number(e.target.value) })} />
-            </label>
-            <button className="primary" onClick={() => void save()}>
-              应用外观
-            </button>
-            <p className="muted">Enter 发送 · Shift + Enter 换行 · 中文输入法候选确认不会发送。</p>
-          </>
-        )}
-        {tab === 'data' && (
-          <>
-            <label>
-              本地数据目录<p className="path">{state.dataRoot}</p>
-            </label>
-            <div className="row">
-              <button onClick={() => void act('data.open')}>
-                <FolderOpen size={16} />
-                打开数据目录
-              </button>
-              <button
-                onClick={async () => {
-                  const path = await act('data.backup');
-                  if (path) setNotice(`数据库备份已生成：${path}。附件与工作文件请另行备份。`);
-                }}
-              >
-                备份数据库
-              </button>
-            </div>
-            <p className="muted">
-              联系人、聊天、队列、任务、计划及记忆存储在事务数据库；附件为独立副本。凭据使用 Windows
-              安全存储加密。
-            </p>
-            <hr />
-            <ArchivedConversations state={state} act={act} />
-            <hr />
-            <h3>清除本地记录</h3>
-            <p className="muted">
-              会停止任务、备份数据库并清除业务记录与
-              Key。工作文件、附件副本、运行时历史和备份保留，请在数据目录中自行管理。
-            </p>
-            <label className="check">
-              <input type="checkbox" checked={purge} onChange={(e) => setPurge(e.target.checked)} />
-              同时清除应用附件、运行时历史和日志（保留工作文件与备份）
-            </label>
-            <input
-              aria-label="清除确认"
-              value={confirm}
-              onChange={(e) => setConfirm(e.target.value)}
-              placeholder="输入：清除 YiSpace 本地记录"
-            />
+      <aside className="settings-sidebar">
+        <div className="settings-sidebar-nav">
+          {tabs.map((item) => (
             <button
-              className="danger"
-              disabled={confirm !== '清除 YiSpace 本地记录'}
-              onClick={async () => {
-                const result = await act('data.clear', { confirmation: confirm, purgeManagedFiles: purge });
-                if (result) setNotice(result);
+              key={item.id}
+              type="button"
+              className={tab === item.id ? 'selected' : ''}
+              onClick={() => {
+                setTab(item.id);
+                setNotice('');
               }}
             >
-              备份并清除记录
+              {item.icon}
+              <span>{item.name}</span>
             </button>
-          </>
+          ))}
+        </div>
+      </aside>
+      <div className="settings-main">
+        {onClose && (
+          <div className="settings-close-bar">
+            <IconButton title="关闭面板" onClick={onClose}>
+              <X size={18} />
+            </IconButton>
+          </div>
         )}
+        <div className="settings-content">
+          {tab !== 'hosts' && <h2 className="settings-page-title">{currentTab?.name}</h2>}
+          {tab === 'provider' && <ProviderForm state={state} act={act} />}
+          {tab === 'hosts' && <HostsSettings autoOpenPair={autoOpenPair} />}
+          {tab === 'desktopAcp' && (
+            <div className="settings-grouped-pane">
+              <div className="settings-section-block">
+                <div className="settings-group-title">桌面端 ACP 默认值</div>
+                <p className="settings-row-desc">只用于新建的 ACP 会话。default 表示由对应工具和模型选择自己的默认值。</p>
+                {engineIds.map(engine => {
+                  const defaults = settings.desktopAcpDefaults?.[engine] ?? { model: 'default', reasoningEffort: 'default' as const };
+                  const name = workEngines[engine].name;
+                  return (
+                    <div className="settings-row settings-row-stack" key={engine}>
+                      <div className="settings-row-info">
+                        <div className="settings-row-label">{name}</div>
+                      </div>
+                      <label className="settings-row-info">
+                        <span className="settings-row-label">默认模型 ID</span>
+                        <input
+                          aria-label={`${name}默认模型 ID`}
+                          value={defaults.model}
+                          onChange={event => updateDesktopAcpDefault(engine, { model: event.target.value })}
+                          placeholder="default"
+                        />
+                      </label>
+                      <div className="settings-row-info">
+                        <div className="settings-row-label">默认思考等级</div>
+                        <ReasoningSelect
+                          label={`${name}默认思考等级`}
+                          value={defaults.reasoningEffort}
+                          onChange={reasoningEffort => updateDesktopAcpDefault(engine, { reasoningEffort })}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="settings-save-row">
+                <button type="button" className="host-accent-btn" onClick={() => void save()}>
+                  保存默认配置
+                </button>
+              </div>
+            </div>
+          )}
+          {tab === 'logs' && <LogsPanel act={act} />}
+          {tab === 'directory' && (
+            <div className="settings-grouped-pane">
+              <div className="settings-section-block">
+                <div className="settings-group-title">工作空间与执行</div>
+                <div className="settings-row settings-row-stack">
+                  <div className="settings-row-top">
+                    <div className="settings-row-info">
+                      <div className="settings-row-label">新联系人的默认工作目录</div>
+                      <p className="settings-row-desc">每位联系人使用独立的 ID 子目录，已有联系人的目录保持不变。</p>
+                    </div>
+                  </div>
+                  <div className="input-action">
+                    <input
+                      aria-label="新联系人的默认工作目录"
+                      value={settings.workspaceRoot}
+                      onChange={(e) => setSettings({ ...settings, workspaceRoot: e.target.value })}
+                    />
+                    <button
+                      type="button"
+                      className="settings-subtle-btn"
+                      onClick={async () => {
+                        const path = await act('directory.pick');
+                        if (path) setSettings({ ...settings, workspaceRoot: path });
+                      }}
+                    >
+                      选择
+                    </button>
+                  </div>
+                </div>
+                <div className="settings-row">
+                  <div className="settings-row-info">
+                    <div className="settings-row-label">最多同时执行的 Agent</div>
+                    <p className="settings-row-desc">
+                      默认 3 个。相同或包含关系的工作目录会串行执行；等待回复时释放名额并保留目录占用。
+                    </p>
+                  </div>
+                  <input
+                    aria-label="最多同时执行的 Agent"
+                    className="settings-compact-number"
+                    type="number"
+                    min={1}
+                    max={8}
+                    value={settings.concurrency}
+                    onChange={(e) => setSettings({ ...settings, concurrency: Number(e.target.value) })}
+                  />
+                </div>
+              </div>
+              <div className="settings-save-row">
+                <button type="button" className="host-accent-btn" onClick={() => void save()}>
+                  保存设置
+                </button>
+              </div>
+            </div>
+          )}
+          {tab === 'appearance' && (
+            <div className="settings-grouped-pane">
+              <div className="settings-section-block">
+                <div className="settings-group-title">界面与显示</div>
+                <div className="settings-row">
+                  <div className="settings-row-info">
+                    <div className="settings-row-label">外观</div>
+                    <p className="settings-row-desc">选择深色、浅色或跟随系统外观</p>
+                  </div>
+                  <select
+                    aria-label="外观"
+                    className="settings-compact-select"
+                    value={settings.theme}
+                    onChange={(e) => setSettings({ ...settings, theme: e.target.value as typeof settings.theme })}
+                  >
+                    <option value="dark">深色模式</option>
+                    <option value="light">浅色模式</option>
+                    <option value="system">跟随系统</option>
+                  </select>
+                </div>
+                <div className="settings-row">
+                  <div className="settings-row-info">
+                    <div className="settings-row-label">字体大小</div>
+                    <p className="settings-row-desc">当前 {settings.fontSize}px</p>
+                  </div>
+                  <div className="settings-slider-box">
+                    <input
+                      aria-label="字体大小"
+                      type="range"
+                      min={12}
+                      max={20}
+                      value={settings.fontSize}
+                      onChange={(e) => setSettings({ ...settings, fontSize: Number(e.target.value) })}
+                    />
+                    <div className="settings-slider-ticks">
+                      <span>小</span>
+                      <span>标准</span>
+                      <span>大</span>
+                    </div>
+                  </div>
+                </div>
+                <div className="settings-row">
+                  <div className="settings-row-info">
+                    <div className="settings-row-label">终端字体大小</div>
+                    <p className="settings-row-desc">当前 {settings.terminalFontSize ?? 16}px</p>
+                  </div>
+                  <div className="settings-slider-box">
+                    <input
+                      aria-label="终端字体大小"
+                      type="range"
+                      min={10}
+                      max={32}
+                      value={settings.terminalFontSize ?? 16}
+                      onChange={(e) => setSettings({ ...settings, terminalFontSize: Number(e.target.value) })}
+                    />
+                    <div className="settings-slider-ticks">
+                      <span>10px</span>
+                      <span>16px</span>
+                      <span>32px</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div className="settings-save-row">
+                <span className="settings-hint-text">Enter 发送 · Shift + Enter 换行 · 中文输入法候选确认不会发送</span>
+                <button type="button" className="host-accent-btn" onClick={() => void save()}>
+                  应用外观
+                </button>
+              </div>
+            </div>
+          )}
+          {tab === 'data' && (
+            <div className="settings-grouped-pane">
+              <div className="settings-section-block">
+                <div className="settings-group-title">存储</div>
+                <div className="settings-row">
+                  <div className="settings-row-info">
+                    <div className="settings-row-label">本地数据目录</div>
+                    <p className="settings-row-path">{state.dataRoot}</p>
+                  </div>
+                  <button type="button" className="settings-subtle-btn" onClick={() => void act('data.open')}>
+                    <FolderOpen size={15} aria-hidden="true" />
+                    打开数据目录
+                  </button>
+                </div>
+                <div className="settings-row">
+                  <div className="settings-row-info">
+                    <div className="settings-row-label">数据库备份</div>
+                    <p className="settings-row-desc">
+                      联系人、聊天、队列、任务、计划及记忆存储在事务数据库；凭据使用 Windows 安全存储加密。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="settings-subtle-btn"
+                    onClick={async () => {
+                      const path = await act('data.backup');
+                      if (path) setNotice(`数据库备份已生成：${path}。附件与工作文件请另行备份。`);
+                    }}
+                  >
+                    备份数据库
+                  </button>
+                </div>
+              </div>
+              <ArchivedConversations state={state} act={act} />
+              <div className="settings-section-block settings-danger-block">
+                <div className="settings-group-title">清除本地记录</div>
+                <p className="settings-row-desc">
+                  会停止任务、备份数据库并清除业务记录与 Key。工作文件、附件副本、运行时历史和备份保留，请在数据目录中自行管理。
+                </p>
+                <label className="check">
+                  <input type="checkbox" checked={purge} onChange={(e) => setPurge(e.target.checked)} />
+                  同时清除应用附件、运行时历史和日志（保留工作文件与备份）
+                </label>
+                <div className="settings-danger-action">
+                  <input
+                    aria-label="清除确认"
+                    value={confirm}
+                    onChange={(e) => setConfirm(e.target.value)}
+                    placeholder="输入：清除 YiSpace 本地记录"
+                  />
+                  <button
+                    type="button"
+                    className="danger"
+                    disabled={confirm !== '清除 YiSpace 本地记录'}
+                    onClick={async () => {
+                      const result = await act('data.clear', { confirmation: confirm, purgeManagedFiles: purge });
+                      if (result) setNotice(result);
+                    }}
+                  >
+                    备份并清除记录
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         {tab === 'about' && (
           <>
             <div className="about-brand update-brand">
@@ -1092,148 +1283,13 @@ export function SettingsPanel({
             </button>
           </div>
         )}
-        {notice && (
-          <p className="notice" role="status">
-            {notice}
-          </p>
-        )}
+          {notice && (
+            <p className="notice" role="status">
+              {notice}
+            </p>
+          )}
+        </div>
       </div>
     </div>
-  );
-}
-
-function ArchivedConversations({ state, act }: { state: Snapshot; act: Act }) {
-  const [query, setQuery] = useState('');
-  const [selected, setSelected] = useState<string[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [deleting, setDeleting] = useState<string[]>();
-  const [notice, setNotice] = useState('');
-  const archived = state.conversations
-    .filter((c) => c.archivedAt)
-    .sort((a, b) => b.archivedAt! - a.archivedAt!);
-  const selectedIds = selected.filter((id) => archived.some((c) => c.id === id));
-  return (
-    <details className="archive-data">
-      <summary>
-        归档数据 <span>{archived.length} 个会话</span>
-      </summary>
-      <p className="muted">归档会话保留消息和附件，恢复后重新显示在聊天列表。正在执行的任务会继续运行。</p>
-      <input
-        aria-label="搜索归档会话"
-        placeholder="搜索归档会话"
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-      />
-      <div className="archive-list">
-        {archived
-          .filter((c) => c.name.toLowerCase().includes(query.toLowerCase()))
-          .map((c) => (
-            <label key={c.id} className="archive-row">
-              <input
-                type="checkbox"
-                aria-label={`选择归档会话 ${c.name}`}
-                checked={selected.includes(c.id)}
-                disabled={busy}
-                onChange={(e) =>
-                  setSelected((ids) => (e.target.checked ? [...ids, c.id] : ids.filter((id) => id !== c.id)))
-                }
-              />
-              <ConversationAvatar
-                conversation={c}
-                agents={state.agents}
-                userAvatar={state.settings.userProfile?.avatar}
-                size={36}
-              />
-              <span>
-                <strong>{c.name}</strong>
-                <small>
-                  {state.messages.filter((m) => m.conversationId === c.id).length} 条消息 ·{' '}
-                  {new Date(c.archivedAt!).toLocaleDateString()} 归档
-                </small>
-              </span>
-            </label>
-          ))}
-        {!archived.length && <p className="muted">暂无归档会话</p>}
-      </div>
-      <div className="archive-actions">
-        <button
-          className="primary"
-          disabled={busy || !selectedIds.length}
-          onClick={async () => {
-            setBusy(true);
-            setNotice('');
-            try {
-              for (const id of selectedIds)
-                if (archived.some((c) => c.id === id) && (await act('conversation.restore', id)))
-                  setSelected((ids) => ids.filter((x) => x !== id));
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          恢复所选会话
-        </button>
-        <button
-          className="danger"
-          disabled={busy || !selectedIds.length}
-          onClick={() => setDeleting([...selectedIds])}
-        >
-          <Trash2 size={15} />
-          删除所选会话
-        </button>
-        {selectedIds.length > 0 && <small>已选择 {selectedIds.length} 个</small>}
-      </div>
-      {notice && (
-        <p role="status" className="notice">
-          {notice}
-        </p>
-      )}
-      {deleting && (
-        <Modal
-          title="删除归档会话？"
-          onClose={() => {
-            if (!busy) setDeleting(undefined);
-          }}
-          className="archive-delete-modal"
-        >
-          <div className="archive-delete-content">
-            <p>将删除这 {deleting.length} 个会话的消息、任务、执行记录和会话记忆，无法在应用中恢复。</p>
-            <ul>
-              {deleting.map((id) => (
-                <li key={id}>{state.conversations.find((c) => c.id === id)?.name ?? '已移除的会话'}</li>
-              ))}
-            </ul>
-            <small>
-              附件副本、工作区文件和 Codex
-              历史文件保留。微信绑定随新会话继续使用。有任务正在执行时，请先停止任务。
-            </small>
-            <div className="archive-delete-actions">
-              <button disabled={busy} onClick={() => setDeleting(undefined)}>
-                取消
-              </button>
-              <button
-                className="danger"
-                disabled={busy}
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    const result = await act('conversation.deleteArchived', deleting);
-                    if (result) {
-                      setSelected((ids) => ids.filter((id) => !deleting.includes(id)));
-                      setDeleting(undefined);
-                      setNotice(`已删除 ${result.deleted} 个归档会话`);
-                    }
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              >
-                {busy ? '正在删除…' : '确认删除'}
-              </button>
-            </div>
-          </div>
-        </Modal>
-      )}
-    </details>
   );
 }

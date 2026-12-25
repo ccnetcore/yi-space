@@ -1,5 +1,25 @@
 import { executionMode } from '../shared/task-execution';
-import type { AppState, Conversation, Message, Run, Task } from '../shared/types';
+import type { AppState, Conversation, Delivery, Message, Run, Task } from '../shared/types';
+
+// Count all branches descended from the same user message, including invitations made through tools.
+export function chatRelay(state: AppState, room: Conversation, incoming: Delivery, sender: string, explicit: boolean) {
+  const chain = incoming.handoffChain ?? [sender];
+  const depth = incoming.handoffDepth ?? chain.length - 1;
+  const rootMessageId = incoming.rootMessageId ?? incoming.messageId;
+  const limit = room.autoRelayLimit;
+  let remaining = Infinity;
+  if (limit === undefined && depth >= (explicit ? 5 : 6)) remaining = 0;
+  else if (typeof limit === 'number' || (limit === undefined && !explicit)) {
+    remaining = Math.max(0, (limit ?? 50) - state.deliveries.filter(d => d.rootMessageId === rootMessageId).length);
+  }
+  return {
+    chain, remaining,
+    next: (target: string) => ({
+      rootMessageId, handoffDepth: depth + 1,
+      handoffChain: [...new Set([...chain, target])],
+    }),
+  };
+}
 
 export function messageParticipants(c: Conversation, mentions: string[]): string[] {
   if (c.kind === 'direct') return c.members.slice(0, 1);

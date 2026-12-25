@@ -1,6 +1,7 @@
 import type { DynamicToolFunctionSpec } from '../runtime/protocol/v2/DynamicToolFunctionSpec';
 
 export interface PluginTools {
+  namespace?: string;
   open(): Promise<(DynamicToolFunctionSpec & { type: 'function' })[]>;
   call(
     name: string,

@@ -31,7 +31,7 @@ it('seeds each role once, preserves existing contacts and does not revive delete
   expect(
     store.state.agents
       .filter((a) => a.presetId)
-      .every((a) => a.model === 'gpt-6.2-sol' && !a.modelPending && a.permissionMode === 'full'),
+      .every((a) => a.model === 'gpt-6.3-astra' && !a.modelPending && a.permissionMode === 'full'),
   ).toBe(true);
   const presetId = store.state.agents.find((a) => a.presetId)!.id;
   store.mutate((s) => {

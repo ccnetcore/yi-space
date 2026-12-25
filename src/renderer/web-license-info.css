@@ -1,0 +1,24 @@
+.web-license-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 10px 12px;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  border-radius: 10px;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+.web-license-info > span {
+  flex: 1 1 220px;
+}
+.web-license-info > small {
+  flex-basis: 100%;
+  padding-left: 24px;
+  font-size: inherit;
+}
+.web-license-info.ending {
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
+}

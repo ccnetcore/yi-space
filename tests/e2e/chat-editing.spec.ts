@@ -178,7 +178,10 @@ test('publishes once, reorders lists, rewinds into the composer and offers nativ
     await expect(slots.first().locator('.project-heading')).toContainText(projectName);
     await expect(projectPreview).toHaveCount(0);
     await page.getByRole('button', { name: '在' + projectName + '中新增' }).click();
-    await expect(page.getByRole('menu', { name: '项目会话' }).getByRole('group', { name: '桌面端' })).toBeVisible();
+    const picker = page.getByRole('dialog', { name: '新增会话 · ' + projectName });
+    await expect(picker.getByRole('group', { name: '本地模式', exact: true })).toBeVisible();
+    await expect(picker.getByRole('group', { name: '远程模式', exact: true })).toBeVisible();
+    await expect(picker.getByRole('group', { name: '启动方式', exact: true }).getByRole('button', { name: /^桌面端/ })).toHaveAttribute('aria-pressed', 'true');
   } finally {
     await app.close();
   }

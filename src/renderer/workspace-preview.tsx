@@ -33,10 +33,11 @@ function useFileHighlight(text: string, path?: string) {
   return large && result?.text === text && result.language === language ? result.html : html;
 }
 
-export function FilePreview({ tab, hidden, onModified }: {
+export function FilePreview({ tab, hidden, onModified, onSaved }: {
   tab: WorkDocument;
   hidden: boolean;
   onModified: (modified: boolean) => void;
+  onSaved: () => void;
 }) {
   const [preview, setPreview] = useState<WorkspacePreview>();
   const [error, setError] = useState('');
@@ -50,7 +51,9 @@ export function FilePreview({ tab, hidden, onModified }: {
     void window.yispace
       .call<WorkspacePreview>('terminal.file.preview', { id: tab.owner, path: tab.path })
       .then((value) => {
-        if (alive) setPreview(value);
+        if (!alive) return;
+        setPreview(value);
+        if (!revision && tab.startEditing && value.kind === 'text' && !value.size) setDraft('');
       })
       .catch((e) => {
         if (alive) setError(String(e));
@@ -73,6 +76,7 @@ export function FilePreview({ tab, hidden, onModified }: {
           id: tab.owner, path: tab.path, content: draft, revision: preview.revision,
         });
         setPreview(next);
+        onSaved();
       }
       setDraft(undefined);
       onModified(false);

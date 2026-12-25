@@ -1,0 +1,74 @@
+import { expect, test } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { Store } from '../../src/main/store';
+import { launchTestElectron } from './launch-electron';
+
+test('manage Git groups and repository aliases from the workbench', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'yi-git-projects-'));
+  const path = join(root, 'source');
+  execFileSync('git', ['init', '--quiet', path], { windowsHide: true });
+  const data = join(root, 'data');
+  const store = new Store(data);
+  store.mutate((state) => {
+    state.settings.onboarded = true;
+    state.repositories.push({ id: 'repo', name: 'source', path, createdAt: 1 });
+  });
+  store.close();
+  const env = { ...process.env, YISPACE_DATA_DIR: data } as Record<string, string>;
+  delete env.ELECTRON_RUN_AS_NODE;
+  const app = await launchTestElectron({ args: [resolve('.')], env });
+  try {
+    const page = await app.firstWindow();
+    const git = page.locator('.git-page');
+    const list = git.locator('.workbench-items');
+    const header = git.locator('.workbench-header');
+    const dialog = page.getByRole('dialog');
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    await button('Git').click();
+    await button('新建分组').click();
+    await dialog.getByLabel('分组名称').fill('应用');
+    await button('保存').click();
+    await list.getByText('应用', { exact: true }).click();
+    await expect(header).toContainText('0 个仓库');
+    await list.getByText('source', { exact: true }).click();
+    await button('别名与分组').click();
+    await dialog.getByLabel('仓库别名').fill('前端');
+    await dialog.getByRole('button', { name: '新建分组' }).click();
+    await dialog.getByLabel('分组名称').fill(' 应用 ');
+    await expect(dialog.getByRole('alert')).toContainText('分组名称已存在');
+    await expect(button('保存')).toBeDisabled();
+    await dialog.getByLabel('分组名称').fill('临时分组');
+    await button('保存').click();
+    await expect(list.getByText('临时分组', { exact: true })).toBeVisible();
+    await button('别名与分组').click();
+    await expect(dialog.getByLabel('项目分组')).toHaveValue('临时分组');
+    await dialog.getByLabel('项目分组').selectOption('应用');
+    await button('保存').click();
+    await expect(list.locator('.selected strong')).toHaveText('前端');
+    await expect(header).toContainText('前端');
+    await expect(header).toContainText(path);
+    await list.getByText('应用', { exact: true }).click();
+    await expect(git.locator('.git-manage header strong')).toHaveText('前端');
+    await button('重命名分组').click();
+    await dialog.getByLabel('分组名称').fill('客户端');
+    await button('保存').click();
+    await expect(header).toContainText('客户端');
+    await button('删除分组').click();
+    await expect(dialog).toContainText('未分组');
+    await button('确认删除分组').click();
+    await expect(header).toContainText('未分组');
+    await expect(list.getByText('客户端', { exact: true })).toHaveCount(0);
+    await list.getByText('前端', { exact: true }).click();
+    await button('别名与分组').click();
+    await expect(dialog.getByLabel('项目分组')).toHaveValue('');
+    await dialog.getByLabel('仓库别名').clear();
+    await button('保存').click();
+    await expect(list.locator('.selected strong')).toHaveText('source');
+    await expect(header).toContainText(path);
+  } finally {
+    await app.close();
+  }
+});
