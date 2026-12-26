@@ -208,7 +208,7 @@ test('remote ACP never advertises or executes the local capability bridge', asyn
   }
 });
 
-test('connects to a real stdio server, lists tools and returns call output', async () => {
+test('tests a real stdio connection without a dialog, lists tools and returns call output', async () => {
   const root = sandbox();
   const fixture = join(root, 'fixture.cjs');
   writeFileSync(
@@ -221,7 +221,18 @@ test('connects to a real stdio server, lists tools and returns call output', asy
     console.log(JSON.stringify({jsonrpc:'2.0',id,result}));
   });`,
   );
-  const provider = externalTools({ command: process.execPath, args: [fixture] }, root);
+  const config = { command: process.execPath, args: [fixture] };
+  const catalog = new NativeCatalog('codex', root);
+  catalog.save('fixture', config);
+  const store = {
+    root,
+    state: { terminalProjects: [{ id: 'project', workspace: root }], settings: {} },
+  } as unknown as Store;
+  const capabilities = new Capabilities(store, {} as Plugins);
+  await expect(capabilities.call('capability.test', {
+    engine: 'codex', kind: 'mcp', projectId: 'project', id: catalog.servers()[0].id,
+  })).resolves.toEqual(['echo']);
+  const provider = externalTools(config, root);
   try {
     expect(await provider.open()).toMatchObject([{ name: 'echo' }]);
     expect(JSON.stringify(await provider.call('echo', { text: 'fixture-value' }))).toContain('fixture-value');

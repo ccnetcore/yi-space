@@ -1,4 +1,5 @@
 import { engineIds, fullAccessModes, workEngines, type WorkEngine } from '../shared/work-engines';
+import { trackLearning } from './learning-tracker';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AtSign, Check, ChevronRight, Eye, Loader2, Paperclip, Play, Plus, ShieldAlert, ShieldCheck, Trash2, Zap } from 'lucide-react';
 import { acpInputText, chatDelegationTargets, type AcpAgent } from '../shared/acp-tasks';
@@ -170,7 +171,8 @@ export function AcpComposer({
   const importingRef = useRef(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const capabilities = useCapabilityPicker(draftEntry, input, { terminalId: id }, pluginKey, {
-    visible, skillsOnly: !!record.remoteEndpoint, workspace: record.workspace, remotePermission: record.remotePermission,
+    visible: visible && !record.target, skillsOnly: !!record.remoteEndpoint, workspace: record.workspace,
+    remotePermission: record.remotePermission ?? DEFAULT_REMOTE_PERMISSION,
   });
   const backdropRef = useRef<HTMLDivElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
@@ -178,14 +180,15 @@ export function AcpComposer({
   const [backdropWidth, setBackdropWidth] = useState<number>();
   const [agents, setAgents] = useState<AcpAgent[]>([]);
   const [mention, setMention] = useState<{ start: number; end: number; query: string; index: number }>();
-  const [pickerTab, setPickerTab] = useState<'all' | 'existing' | 'contacts' | 'chats' | 'create'>('all');
+  const [pickerTab, setPickerTab] = useState<'create' | 'existing' | 'contacts' | 'chats'>('create');
+  const [manualPickerTab, setManualPickerTab] = useState(false);
   const [configureTarget, setConfigureTarget] = useState<{
     option: Extract<MentionOption, { kind: 'create' }>; start: number; end: number;
   }>();
   const [creatingTarget, setCreatingTarget] = useState<DraftAgentMention>();
   const creatingAgent = !!creatingTarget;
   useEffect(() => {
-    if (record.remoteEndpoint) return;
+    if (record.remoteEndpoint || record.target) return;
     let alive = true;
     const refresh = () => void window.yispace.call<AcpAgent[]>('terminal.tasks.agents', { id }).then(value => {
       if (alive) setAgents(value);
@@ -223,16 +226,27 @@ export function AcpComposer({
       .toLowerCase().includes(mentionQuery));
   const contacts = chatOptions.filter(option => option.kind === 'contact');
   const chats = chatOptions.filter(option => option.kind !== 'contact');
-  const visibleExisting = pickerTab === 'all' || pickerTab === 'existing' ? existingOptions : [];
-  const visibleChats = pickerTab === 'all' ? chatOptions : pickerTab === 'contacts' ? contacts : pickerTab === 'chats' ? chats : [];
-  const visibleCreate = pickerTab === 'all' || pickerTab === 'create' ? createOptions : [];
+  const tabCounts = {
+    create: createOptions.length,
+    existing: existingOptions.length,
+    contacts: contacts.length,
+    chats: chats.length,
+  };
+  const effectiveTab: 'create' | 'existing' | 'contacts' | 'chats' =
+    mentionQuery && !manualPickerTab && tabCounts[pickerTab] === 0
+      ? (['create', 'existing', 'contacts', 'chats'] as const).find((key) => tabCounts[key] > 0) ?? pickerTab
+      : pickerTab;
+  const visibleExisting = effectiveTab === 'existing' ? existingOptions : [];
+  const visibleChats = effectiveTab === 'contacts' ? contacts : effectiveTab === 'chats' ? chats : [];
+  const visibleCreate = effectiveTab === 'create' ? createOptions : [];
   const existingCount = visibleExisting.length + visibleChats.length;
   const mentionOptions: MentionOption[] = [...visibleExisting, ...visibleChats, ...visibleCreate];
   const activeMentionIndex = mention
     ? Math.min(mention.index, Math.max(0, mentionOptions.length - 1))
     : 0;
   useEffect(() => {
-    setPickerTab('all');
+    setPickerTab('create');
+    setManualPickerTab(false);
   }, [!!mention]);
   useLayoutEffect(() => {
     const picker = pickerRef.current;
@@ -260,7 +274,7 @@ export function AcpComposer({
     active?.scrollIntoView({ block: 'nearest' });
   }, [mention?.query, activeMentionIndex, !!mention, pickerTab]);
   function detectMention(text: string, caret: number) {
-    if (record.remoteEndpoint) return;
+    if (record.remoteEndpoint || record.target) return;
     const start = text.lastIndexOf('@', caret - 1);
     const query = text.slice(start + 1, caret);
     const bound = draftEntry.read().draft.agentMentions.some(ref => ref.start === start);
@@ -428,6 +442,14 @@ export function AcpComposer({
         attachments: draft.attachments.map((f) => f.id),
         inlineMentions: submitted.agentMentions.map(({ key, start, label }) => ({ id: key, start, label })),
       });
+      if (record.remoteEndpoint) {
+        trackLearning('agy_remote_send', ['agy_remote_create']);
+      } else {
+        trackLearning(
+          'codex_desktop_send',
+          record.engine === 'codex' ? ['project_create', 'codex_desktop_create'] : undefined,
+        );
+      }
       accepted = true;
       setMention(undefined);
       if (mounted.current) {
@@ -614,19 +636,19 @@ export function AcpComposer({
           </div>
             <div className="acp-agent-picker-tabs" role="group" aria-label="筛选委派列表">
               {([
-                ['all', '全部', existingOptions.length + createOptions.length + chatOptions.length],
+                ['create', '新建桌面端', createOptions.length],
                 ['existing', '当前项目', existingOptions.length],
                 ['contacts', '通讯录', contacts.length],
                 ['chats', '聊天会话', chats.length],
-                ['create', '新建桌面端', createOptions.length],
               ] as const).map(([tabKey, label, count]) => (
                 <button
                   key={tabKey}
                   type="button"
-                  aria-pressed={pickerTab === tabKey}
+                  aria-pressed={effectiveTab === tabKey}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => {
                     setPickerTab(tabKey);
+                    setManualPickerTab(true);
                     setMention({ ...mention, index: 0 });
                   }}
                 >
@@ -637,7 +659,7 @@ export function AcpComposer({
             </div>
           <div className="acp-agent-picker-sections">
             {existingCount > 0 && (
-              <div className={`acp-agent-picker-existing${pickerTab !== 'all' ? ' is-expanded' : ''}`}>
+              <div className="acp-agent-picker-existing is-expanded">
                 {!!visibleExisting.length && <div className="acp-agent-group">
                   <div className="acp-agent-group-label">
                     <span>当前项目会话</span>
@@ -690,7 +712,7 @@ export function AcpComposer({
                 </div>}
                 {!!visibleChats.length && <div className="acp-agent-group">
                   <div className="acp-agent-group-label">
-                    <span>{pickerTab === 'contacts' ? '联系人私聊' : pickerTab === 'chats' ? '已有会话' : '聊天与通讯录'}</span>
+                    <span>{effectiveTab === 'contacts' ? '联系人私聊' : effectiveTab === 'chats' ? '已有会话' : '聊天与通讯录'}</span>
                     <small>在聊天中发布任务，结果自动回报</small>
                   </div>
                   {visibleChats.map((option, offset) => {
@@ -813,7 +835,7 @@ export function AcpComposer({
             ) : undefined}
             send={() => void send()}
             aria-label="ACP 编程指令"
-            placeholder={record.remoteEndpoint ? '描述修改，或添加图片和文件…' : '输入 @ 委派给桌面端、联系人或聊天会话…'}
+            placeholder={record.target ? '描述要在 SSH 服务器上执行的工作…' : record.remoteEndpoint ? '描述修改，或添加图片和文件…' : '输入 @ 委派给桌面端、联系人或聊天会话…'}
             value={draft.text}
             aria-expanded={!!mention || capabilities.open}
             aria-controls={mention ? `acp-agents-${id}` : undefined}
@@ -822,7 +844,7 @@ export function AcpComposer({
             onChange={(e) => {
               draftEntry.edit(editDraftText(draft.text, e.target.value, draft.agentMentions, e.target.selectionStart));
               if((e.nativeEvent as InputEvent).inputType==='insertFromPaste') capabilities.close();
-              else capabilities.detect(e.target.value,e.target.selectionStart);
+              else if (!record.target) capabilities.detect(e.target.value,e.target.selectionStart);
               detectMention(e.target.value, e.target.selectionStart);
             }}
             onClick={(event) => {capabilities.close();detectMention(event.currentTarget.value, event.currentTarget.selectionStart);}}
@@ -885,7 +907,7 @@ export function AcpComposer({
           >
             <Paperclip size={17} />
           </IconButton>
-          {!record.remoteEndpoint && (
+          {!record.remoteEndpoint && !record.target && (
             <button
               type="button"
               aria-label="选择协作 Agent"
@@ -913,7 +935,7 @@ export function AcpComposer({
               )}
             </button>
           )}
-          {capabilities.trigger}
+          {!record.target && capabilities.trigger}
           {currentPermission && (
             <Picker
               label={`${permissionTitle}：${currentPermission.name}`}

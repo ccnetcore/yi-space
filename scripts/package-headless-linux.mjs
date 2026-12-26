@@ -89,14 +89,22 @@ try {
     stdio: 'inherit',
     env: { ...process.env, XDG_CONFIG_HOME: staging, YISPACE_CONFIG: '' },
   });
-  const archive = join(output, `${name}.tar.gz`);
+  const artifact = 'yispace-linux-x64';
+  const archive = join(output, `${artifact}.tar.gz`);
   const metadata = ['--mode=u+rwX,go+rX,go-w', '--owner=0', '--group=0', '--numeric-owner'];
   execFileSync('tar', [...metadata, '-czf', archive, '-C', staging, name], { stdio: 'inherit' });
   const digest = createHash('sha256');
   for await (const chunk of createReadStream(archive)) digest.update(chunk);
-  writeFileSync(`${archive}.sha256`, `${digest.digest('hex')}  ${name}.tar.gz\n`);
-  copyFileSync(join(root, 'install.sh'), join(output, 'install.sh'));
-  console.log(archive, `${archive}.sha256`, join(output, 'install.sh'));
+  const checksum = digest.digest('hex');
+  writeFileSync(`${archive}.sha256`, `${checksum}  ${artifact}.tar.gz\n`);
+  const installer = join(output, `${artifact}-install.sh`);
+  const script = readFileSync(join(root, 'install.sh'), 'utf8');
+  const marker = 'release_tag=\nrelease_sha256=\n';
+  if (!script.includes(marker)) throw new Error('Missing Linux installer release metadata');
+  writeFileSync(installer, script.replace(marker, `release_tag=v${version}\nrelease_sha256=${checksum}\n`));
+  chmodSync(installer, 0o755);
+  execFileSync('bash', ['-n', installer]);
+  console.log(archive, `${archive}.sha256`, installer);
 } finally {
   rmSync(staging, { recursive: true, force: true });
 }

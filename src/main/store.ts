@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events';
 import { syncScheduleHistory } from './schedules';
 import { syncChatDelegations } from './chat-delegations';
 import { migrateTerminalCommand } from '../shared/terminal-command';
+import { cleanSshServers } from './ssh';
 import { randomUUID } from 'node:crypto';
 import { builtinPlugins } from '../shared/plugins';
 import type { AppState, Conversation, Message, Task } from '../shared/types';
@@ -17,6 +18,8 @@ import { BUILTIN_DEFAULT_MODEL, BUILTIN_PROVIDER_BASE, BUILTIN_PROVIDER_NAME } f
 import { repairModelReadiness } from './model-readiness';
 import { DEFAULT_REASONING_EFFORT, reasoningEfforts } from '../shared/reasoning';
 import { normalizeUpdateSource } from '../shared/update-source';
+import { DEFAULT_NOTIFICATION_SETTINGS, normalizeNotificationSettings } from '../shared/learning';
+import { DEFAULT_LOCALE, normalizeLocale } from '../shared/i18n';
 export const id = () => randomUUID();
 const tables = [
   'agents',
@@ -63,9 +66,11 @@ export function emptyState(root: string): AppState {
       workspaceRoot: join(root, 'workspaces'),
       concurrency: 3,
       theme: 'dark',
+      locale: DEFAULT_LOCALE,
       fontSize: 15,
       terminalFontSize: 16,
       userProfile: { ...defaultUserProfile },
+      notifications: { ...DEFAULT_NOTIFICATION_SETTINGS },
     },
     agents: [],
     conversations: [],
@@ -156,6 +161,7 @@ export class Store extends EventEmitter {
       if (row) (this.current[name] as unknown) = { ...this.current[name], ...JSON.parse(row.data as string) };
     }
     this.mutate((s) => {
+      if (s.settings.sshServers) s.settings.sshServers = cleanSshServers(s.settings.sshServers);
       const groups = new Set(s.settings.gitProjectGroups);
       for (const repo of s.repositories) if (repo.project) groups.add(repo.project);
       s.settings.gitProjectGroups = [...groups];
@@ -170,6 +176,8 @@ export class Store extends EventEmitter {
       delete legacySettings.updateUrl;
       delete legacySettings.autoUpdate;
       s.settings.updateSource = normalizeUpdateSource(s.settings.updateSource);
+      s.settings.notifications = normalizeNotificationSettings(s.settings.notifications);
+      s.settings.locale = normalizeLocale(s.settings.locale);
       if (s.provider.name === BUILTIN_PROVIDER_NAME && !s.provider.defaultModel.trim()) {
         s.provider.defaultModel = BUILTIN_DEFAULT_MODEL;
         s.provider.models = [...new Set([BUILTIN_DEFAULT_MODEL, ...s.provider.models])];

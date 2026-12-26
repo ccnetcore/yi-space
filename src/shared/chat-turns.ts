@@ -1,10 +1,7 @@
 import type { Conversation, Message, Trace } from './types';
+import { formatDateTime } from './i18n';
 
-const chatClock = new Intl.DateTimeFormat('zh-CN', {
-  year: 'numeric', month: '2-digit', day: '2-digit',
-  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-});
-export const chatTimestamp = (at: number) => chatClock.format(at);
+export const chatTimestamp = (at: number) => formatDateTime(at);
 
 export interface ChatTurn {
   key: string;

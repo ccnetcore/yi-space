@@ -1703,6 +1703,7 @@ p:has(.chat-inline-mention) {
   color: var(--text);
 }
 .onboarding {
+  position: relative;
   height: calc(100vh - 34px);
   display: flex;
   align-items: center;

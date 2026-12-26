@@ -1,0 +1,397 @@
+/* ---------- Notification Settings & Bottom-Right In-App Toasts ---------- */
+
+.notify-master-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 18px;
+  border-radius: 10px;
+  border: 1px solid var(--set-divider, var(--line));
+  background: color-mix(in srgb, var(--accent) 5%, var(--panel));
+  margin-bottom: 14px;
+}
+
+.notify-master-card.off {
+  background: var(--panel);
+}
+
+.notify-master-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 13px;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.notify-master-left input[type='checkbox'],
+.notify-option-card input[type='checkbox'] {
+  width: 17px;
+  height: 17px;
+  margin-top: 2px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex: none;
+}
+
+.notify-master-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.notify-master-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.notify-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 500;
+  background: var(--subtle);
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.notify-status-pill.on {
+  background: color-mix(in srgb, var(--success) 16%, transparent);
+  color: var(--success);
+}
+
+.notify-master-desc {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.notify-master-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.notify-test-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.notify-options-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.notify-option-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 13px 16px;
+  border-radius: 9px;
+  border: 1px solid var(--set-divider, var(--line));
+  background: var(--panel);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, opacity 0.15s ease;
+}
+
+.notify-option-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+
+.notify-option-card.dimmed {
+  opacity: 0.62;
+}
+
+.notify-option-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  background: var(--subtle);
+  color: var(--accent);
+}
+
+.notify-option-icon.complete {
+  color: var(--success);
+  background: color-mix(in srgb, var(--success) 13%, transparent);
+}
+
+.notify-option-icon.schedule {
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.notify-option-icon.question {
+  color: #f59e0b;
+  background: rgba(245, 158, 11, 0.13);
+}
+
+.notify-option-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.notify-option-title {
+  font-size: 0.88rem;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.notify-option-desc {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.notify-delivery-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.notify-delivery-card {
+  padding: 14px 15px;
+  border-radius: 9px;
+  border: 1px solid var(--set-divider, var(--line));
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.notify-delivery-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.notify-delivery-head svg {
+  color: var(--accent);
+  flex: none;
+}
+
+.notify-delivery-card p {
+  margin: 0;
+  font-size: 0.77rem;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.notify-inline-feedback {
+  margin: 10px 0 0;
+  font-size: 0.78rem;
+  color: var(--accent);
+}
+
+/* ---------- Unified Bottom-Right In-App Toast Stack ---------- */
+
+.yispace-notify-stack {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 9500;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  width: min(356px, calc(100vw - 36px));
+  pointer-events: none;
+  transition: bottom 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+body:has(.learning-celebration-layer) .yispace-notify-stack {
+  bottom: 176px;
+}
+
+.yispace-notify-toast {
+  position: relative;
+  pointer-events: auto;
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 13px 14px 15px;
+  border-radius: 11px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.34);
+  overflow: hidden;
+  animation: yispaceNotifySlideIn 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.yispace-notify-toast.clickable {
+  cursor: pointer;
+}
+
+.yispace-notify-toast.clickable:hover {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+}
+
+.yispace-notify-toast.kind-taskComplete {
+  border-left: 3px solid var(--success);
+}
+
+.yispace-notify-toast.kind-scheduleComplete {
+  border-left: 3px solid #38bdf8;
+}
+
+.yispace-notify-toast.kind-needsInput {
+  border-left: 3px solid #f59e0b;
+}
+
+.yispace-notify-toast.kind-test {
+  border-left: 3px solid var(--accent);
+}
+
+.yispace-notify-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  margin-top: 1px;
+}
+
+.kind-taskComplete .yispace-notify-icon {
+  color: var(--success);
+  background: color-mix(in srgb, var(--success) 15%, transparent);
+}
+
+.kind-scheduleComplete .yispace-notify-icon {
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.16);
+}
+
+.kind-needsInput .yispace-notify-icon {
+  color: #f59e0b;
+  background: rgba(245, 158, 11, 0.15);
+}
+
+.kind-test .yispace-notify-icon {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+}
+
+.yispace-notify-content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.yispace-notify-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.yispace-notify-head strong {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.yispace-notify-head small {
+  font-size: 0.7rem;
+  color: var(--muted);
+  white-space: nowrap;
+  flex: none;
+}
+
+.yispace-notify-content p {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--muted);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.yispace-notify-close {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 3px;
+  border-radius: 5px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  cursor: pointer;
+}
+
+.yispace-notify-close:hover {
+  background: var(--subtle);
+  color: var(--text);
+}
+
+.yispace-notify-timer {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2.5px;
+  width: 100%;
+  background: color-mix(in srgb, var(--accent) 65%, transparent);
+  transform-origin: left center;
+  animation: yispaceNotifyCountdown 4.5s linear forwards;
+}
+
+.kind-taskComplete .yispace-notify-timer {
+  background: color-mix(in srgb, var(--success) 75%, transparent);
+}
+
+.kind-scheduleComplete .yispace-notify-timer {
+  background: rgba(56, 189, 248, 0.8);
+}
+
+.kind-needsInput .yispace-notify-timer {
+  background: rgba(245, 158, 11, 0.8);
+}
+
+@keyframes yispaceNotifySlideIn {
+  from {
+    opacity: 0;
+    transform: translate3d(16px, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes yispaceNotifyCountdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}

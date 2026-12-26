@@ -53,7 +53,9 @@ import {
 } from './conversation-list';
 import { ConnectionManager } from './connections/manager';
 import { Plugins } from './plugins/manager';
+import { LOCALE_CODES } from '../shared/i18n';
 import { Capabilities, capabilityIds } from './capabilities';
+import { sshCall } from './ssh';
 import { QQMail } from './plugins/qq-mail';
 import { TencentDocs } from './plugins/tencent-docs';
 import { GitHubMcp } from './plugins/github-mcp';
@@ -73,6 +75,11 @@ import { DEFAULT_REASONING_EFFORT, reasoningEfforts } from '../shared/reasoning'
 import { messageLinkTarget } from '../shared/message-link';
 import { updateSources } from '../shared/update-source';
 import { releasePage } from './release-source';
+import {
+  applyLearningUpdate,
+  DEFAULT_NOTIFICATION_SETTINGS,
+  normalizeNotificationSettings,
+} from '../shared/learning';
 const ID = z.string().min(1).max(150);
 const workspacePath = z.string().max(32000);
 function existingWorkspace(path: string) {
@@ -190,10 +197,6 @@ export class Service {
     const githubMcp = new GitHubMcp(
       () => this.vault.getGitHubMcpToken(),
       data => this.vault.saveGitHubMcpToken(data),
-      async detail => (await dialog.showMessageBox({
-        type: 'warning', message: '将本地文件上传到 GitHub Release？', detail,
-        buttons: ['取消', '确认上传'], defaultId: 0, cancelId: 0,
-      })).response === 1,
     );
     const gitlabMcp = new GitLabMcp(() => this.vault.getGitLabMcpConfig(), data => this.vault.saveGitLabMcpConfig(data));
     this.plugins = new Plugins(this.store, mail, docs, undefined, githubMcp, gitlabMcp);
@@ -355,6 +358,7 @@ export class Service {
       ].includes(method)
     )
       throw new Error('已退出登录，请配置或跳过登录后进入');
+    if (method.startsWith('ssh.')) return sshCall(this.store, method, raw);
     if (method.startsWith('capability.')) return this.capabilities.call(method,raw);
     if (method === 'plugin.import') {
       const pick = await dialog.showOpenDialog({title:'导入技能文件夹',properties:['openDirectory']});
@@ -1434,12 +1438,25 @@ export class Service {
         });
         return true;
       }
+      case 'locale.set': {
+        const p = z
+          .object({
+            locale: z.enum(LOCALE_CODES),
+          })
+          .strict()
+          .parse(raw);
+        this.store.mutate((s) => {
+          s.settings.locale = p.locale;
+        });
+        return p.locale;
+      }
       case 'settings.save': {
         const p = z
           .object({
             workspaceRoot: z.string().min(1),
             concurrency: z.number().int().min(1).max(8),
             theme: z.enum(['dark', 'light', 'system']),
+            locale: z.enum(LOCALE_CODES).optional(),
             fontSize: z.number().int().min(12).max(20),
             terminalFontSize: z.number().int().min(10).max(32).optional(),
             desktopAcpDefaults: z.object({
@@ -1457,6 +1474,46 @@ export class Service {
         });
         this.scheduler.wake();
         return true;
+      }
+      case 'notifications.save': {
+        const p = z
+          .object({
+            enabled: z.boolean(),
+            agentTaskComplete: z.boolean(),
+            scheduledTaskComplete: z.boolean().optional(),
+            agentNeedsInput: z.boolean(),
+          })
+          .strict()
+          .parse(raw);
+        return this.store.mutate((s) => {
+          s.settings.notifications = normalizeNotificationSettings({
+            ...s.settings.notifications,
+            ...p,
+          });
+          return s.settings.notifications;
+        });
+      }
+      case 'learning.update': {
+        const action = z
+          .discriminatedUnion('type', [
+            z.object({ type: z.literal('accept') }).strict(),
+            z.object({ type: z.literal('select'), code: z.string().min(1).max(64) }).strict(),
+            z.object({ type: z.literal('retry'), code: z.string().min(1).max(64) }).strict(),
+            z.object({ type: z.literal('viewPrize') }).strict(),
+            z
+              .object({
+                type: z.literal('steps'),
+                steps: z.array(z.string().min(1).max(80)).max(32),
+                passiveSteps: z.array(z.string().min(1).max(80)).max(32).optional(),
+              })
+              .strict(),
+          ])
+          .parse(raw);
+        return this.store.mutate((s) => {
+          const result = applyLearningUpdate(s.settings.learning, action);
+          s.settings.learning = result.learning;
+          return result;
+        });
       }
       case 'data.open': {
         const error = await shell.openPath(this.root);
@@ -1529,7 +1586,10 @@ export class Service {
           s.provider.verified = {};
           s.settings.onboarded = false;
           delete s.settings.terminalTabs;
+          delete s.settings.sshServers;
           delete s.settings.gitProjectGroups;
+          delete s.settings.learning;
+          s.settings.notifications = { ...DEFAULT_NOTIFICATION_SETTINGS };
         });
         try {
           for (const target of purgeTargets) {

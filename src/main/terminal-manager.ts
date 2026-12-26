@@ -1,6 +1,6 @@
 import type { Diagnostics } from './diagnostics';
 import { acpErrorFields, type AcpLog } from './acp-diagnostics';
-import { WorkAcp, installWorkTool, inspectAcp } from './work-acp';
+import { WorkAcp, installWorkTool, inspectAcp, inspectAllAcp } from './work-acp';
 import { RequestError } from '@agentclientprotocol/sdk';
 import { acpRequestError } from './acp-turn-result';
 import { AcpTaskService, delegationInstructions } from './acp-tasks';
@@ -29,6 +29,7 @@ import { LocalTools, directory, psQuote } from './local-tools';
 import { GitManager } from './git-manager';
 import { parseTerminalArguments } from '../shared/terminal-command';
 import { TerminalConfig } from './terminal-config';
+import { findServer, sessionTarget, shellLaunch, sshAcpLaunch } from './ssh';
 import { usesYxCatalog } from '../shared/model-catalog';
 import { compareListOrder, moveListEntry } from '../shared/list-order';
 import type { YxUsageReporter } from './yxai-usage-report';
@@ -55,8 +56,8 @@ type Live = {
   truncated: boolean;
   status: 'running' | 'exited';
   exitCode?: number;
-  timer: NodeJS.Timeout;
-  session: TerminalActivity;
+  timer?: NodeJS.Timeout;
+  session?: TerminalActivity;
   error?: string;
   command: string;
 };
@@ -144,7 +145,7 @@ export class TerminalManager extends EventEmitter {
   }
   states(): TerminalProcess[] {
     const processes: TerminalProcess[] = [];
-    for (const { id, engine, acpPermission, archivedAt } of this.store.state.terminals) {
+    for (const { id, engine, acpPermission, archivedAt, target } of this.store.state.terminals) {
       if (archivedAt) continue;
       const acp = this.acp.get(id);
       const terminal = this.live.get(id);
@@ -157,9 +158,10 @@ export class TerminalManager extends EventEmitter {
         id,
         status: opening ? 'starting' : status ?? 'exited',
         acpConnected: this.isOpenAcp(id),
-        turnStatus: acp?.turnStatus ?? terminal?.session.turnStatus ?? 'idle',
+        turnStatus: acp?.turnStatus ?? terminal?.session?.turnStatus ?? 'idle',
         exitCode: acp ? undefined : terminal?.exitCode,
-        command: acp ? [workEngines[engine].adapter, ...localAcpArgs(engine, acpPermission)].join(' ') : terminal?.command,
+        command: acp && target?.kind === 'ssh' ? 'SSH · ' + workEngines[engine].adapter
+          : acp ? [workEngines[engine].adapter, ...localAcpArgs(engine, acpPermission)].join(' ') : terminal?.command,
         pendingMode: this.pendingModes.get(id),
         error,
       });
@@ -169,7 +171,7 @@ export class TerminalManager extends EventEmitter {
   private turnActive(id: string) {
     const terminal = this.live.get(id);
     const acp = this.acp.get(id)?.state;
-    return acp?.working || !!acp?.queued.length || (terminal?.status === 'running' && terminal.session.working);
+    return acp?.working || !!acp?.queued.length || (terminal?.status === 'running' && terminal.session?.working);
   }
   private finishPendingSwitch(id: string) {
     const mode = this.pendingModes.get(id);
@@ -229,7 +231,7 @@ export class TerminalManager extends EventEmitter {
       if (key !== id && session.endpoint === endpoint && session.sessionId?.toLowerCase() === uuid) throw new Error('此会话已在其他会话记录中打开。');
   }
   private captureSession(record: TerminalRecord, current: Live) {
-    if (this.closed || this.live.get(record.id) !== current || current.error) return;
+    if (!current.session || this.closed || this.live.get(record.id) !== current || current.error) return;
     const saved = this.record(record.id).sessionId;
     const previous = current.session.turnStatus;
     const sessionId = current.session.savedId(saved);
@@ -258,47 +260,51 @@ export class TerminalManager extends EventEmitter {
       entry.updatedAt = Date.now();
     });
   }
+  private async launch(record: TerminalRecord, workspace: string) {
+    if (record.target) return { ...shellLaunch(this.store, record.target), session: undefined, environment: undefined };
+    const tool = workEngines[record.engine];
+    const env = await this.tools.inspect(true);
+    const shell = env.windows ? env.powershell : env.posixShell;
+    if (!shell) throw new Error('未找到可用的终端 Shell');
+    const executable = env[tool.cliPath];
+    if (!executable) {
+      const install = tool.cliPackage ? '请按环境引导使用 npm 安装' : '请按官方指南安装 Antigravity CLI';
+      throw new Error('未找到 ' + tool.name + ' 命令，' + install + '后重新检测');
+    }
+    const dbDir = join(this.store.root, 'terminal-state', record.id);
+    mkdirSync(dbDir, { recursive: true });
+    const { session, args, displayArgs, environment } = workRuntimes[record.engine]
+      .terminal(record, workspace, dbDir, this.tools.env());
+    let shellArgs: string[];
+    if (env.windows) {
+      const command = `& ${psQuote(executable)} ${args.map(psQuote).join(' ')}`;
+      const script = `[Console]::OutputEncoding = [Text.UTF8Encoding]::new(); $OutputEncoding = [Console]::OutputEncoding; Set-Location -LiteralPath ${psQuote(workspace)}; ${command}; $Host.UI.RawUI.WindowTitle = ${psQuote(session.exitTitle)}`;
+      shellArgs = ['-NoLogo', '-NoExit', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
+    } else {
+      shellArgs = ['-c', 'title=$1; shift; "$@"; printf "\\033]0;%s\\007" "$title"; exec "$0" -i',
+        shell, session.exitTitle, executable, ...args];
+    }
+    return { file: shell, args: shellArgs, session, environment, command: [tool.command, ...displayArgs].join(' ') };
+  }
   private async start(record: TerminalRecord, cols: number, rows: number) {
     if (this.closed) throw new Error('应用正在退出');
     this.assertSessionOwner(record.id, record.sessionId);
     if (this.live.get(record.id)?.status === 'running') return this.buffer(record.id);
     if (this.starting.has(record.id)) throw new Error('终端正在启动');
-    const tool = workEngines[record.engine];
     this.starting.add(record.id);
     try {
-      const env = await this.tools.inspect(true);
-      const shell = env.windows ? env.powershell : env.posixShell;
-      if (!shell) throw new Error('未找到可用的终端 Shell');
-      const executable = env[tool.cliPath];
-      if (!executable) {
-        const install = tool.cliPackage ? '请按环境引导使用 npm 安装' : '请按官方指南安装 Antigravity CLI';
-        throw new Error('未找到 ' + tool.name + ' 命令，' + install + '后重新检测');
-      }
       const workspace = directory(record.workspace);
-      const dbDir = join(this.store.root, 'terminal-state', record.id);
-      mkdirSync(dbDir, { recursive: true });
-      const inheritedEnvironment = this.tools.env();
-      const { session, args, displayArgs, environment } = workRuntimes[record.engine]
-        .terminal(record, workspace, dbDir, inheritedEnvironment);
-      let shellArgs: string[];
-      if (env.windows) {
-        const command = `& ${psQuote(executable)} ${args.map(psQuote).join(' ')}`;
-        const script = `[Console]::OutputEncoding = [Text.UTF8Encoding]::new(); $OutputEncoding = [Console]::OutputEncoding; Set-Location -LiteralPath ${psQuote(workspace)}; ${command}; $Host.UI.RawUI.WindowTitle = ${psQuote(session.exitTitle)}`;
-        shellArgs = ['-NoLogo', '-NoExit', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
-      } else {
-        shellArgs = ['-c', 'title=$1; shift; "$@"; printf "\\033]0;%s\\007" "$title"; exec "$0" -i',
-          shell, session.exitTitle, executable, ...args];
-      }
+      const { file, args, session, environment, command } = await this.launch(record, workspace);
       const pty = await import('node-pty');
       if (this.closed) throw new Error('应用正在退出');
-      const terminalEnv = inheritedEnvironment;
+      const terminalEnv = this.tools.env();
       for (const key of Object.keys(terminalEnv))
         if (['NO_COLOR', 'FORCE_COLOR', 'CLICOLOR', 'TERM', 'COLORTERM'].includes(key.toUpperCase()))
           delete terminalEnv[key];
 
       const child = pty.spawn(
-        shell,
-        shellArgs,
+        file,
+        args,
         {
           name: 'xterm-256color',
           cols,
@@ -313,7 +319,7 @@ export class TerminalManager extends EventEmitter {
             FORCE_COLOR: '1',
             TERM_PROGRAM: 'YiSpace',
           } as Record<string, string>,
-          useConpty: env.windows,
+          useConpty: process.platform === 'win32',
         },
       );
       let resolveExit!: () => void;
@@ -326,28 +332,30 @@ export class TerminalManager extends EventEmitter {
         truncated: false,
         status: 'running',
         session,
-        command: [tool.command, ...displayArgs].join(' '),
-        timer: setInterval(() => {
+        command,
+        timer: session && setInterval(() => {
           try {
             this.captureSession(record, current);
             this.finishPendingSwitch(record.id);
           } catch {}
         }, 1500),
       };
-      current.timer.unref();
+      current.timer?.unref();
       this.live.set(record.id, current);
       child.onData((data) => {
         if (this.live.get(record.id) !== current) return;
-        const prefix = session.prefix;
-        const finished = session.finished;
-        const previousTurn = session.turnStatus;
-        session.observe(data);
-        if (previousTurn !== session.turnStatus) {
-          if (session.turnStatus === 'working') this.moveSession(record.id, 'activity');
-          this.emit('changed');
+        if (session) {
+          const prefix = session.prefix;
+          const finished = session.finished;
+          const previousTurn = session.turnStatus;
+          session.observe(data);
+          if (previousTurn !== session.turnStatus) {
+            if (session.turnStatus === 'working') this.moveSession(record.id, 'activity');
+            this.emit('changed');
+          }
+          if (prefix !== session.prefix || finished !== session.finished) this.captureSession(record, current);
+          this.finishPendingSwitch(record.id);
         }
-        if (prefix !== session.prefix || finished !== session.finished) this.captureSession(record, current);
-        this.finishPendingSwitch(record.id);
         current.sequence++;
         current.buffer += data;
         if (current.buffer.length > 1024 * 1024) {
@@ -439,12 +447,17 @@ export class TerminalManager extends EventEmitter {
       throw new Error('未知任务操作');
     }
     if (method === 'terminal.acp.check') return inspectAcp(this.tools, z.enum(engineIds).default('codex').parse(raw ?? undefined));
+    if (method === 'terminal.acp.checkAll') return inspectAllAcp(this.tools);
     if (method === 'terminal.acp.install') {
-      const { engine, part } = z.object({ engine: z.enum(engineIds), part: z.enum(['cli', 'adapter']) }).parse(
+      const { engine, part, upgrade } = z.object({
+        engine: z.enum(engineIds),
+        part: z.enum(['cli', 'adapter']),
+        upgrade: z.boolean().optional(),
+      }).parse(
         typeof raw === 'string' ? { engine: 'codex', part: raw === 'codex' ? 'cli' : raw } : raw,
       );
       if (this.installing) throw new Error('安装正在进行');
-      this.installing = installWorkTool(engine, part);
+      this.installing = installWorkTool(engine, part, { upgrade, tools: this.tools });
       try { await this.installing; return await inspectAcp(this.tools, engine); }
       finally { this.installing = undefined; }
     }
@@ -522,13 +535,16 @@ export class TerminalManager extends EventEmitter {
     const previous = this.acp.get(record.id);
     if (previous?.state.connected) return { sessionId: previous.sessionId!, state: previous.state };
     if (previous) await previous.close();
-    const env = record.remoteEndpoint ? undefined : await this.tools.inspect();
+    const ssh = record.target?.kind === 'ssh'
+      ? await sshAcpLaunch(findServer(this.store, record.target.serverId), record) : undefined;
+    const local = !ssh && !record.remoteEndpoint;
+    const env = local ? await this.tools.inspect() : undefined;
     const dbDir = join(this.store.root, 'terminal-state', record.id);
     mkdirSync(dbDir, { recursive: true });
     if (this.closed) throw new Error('应用正在退出');
-    const environment = record.remoteEndpoint ? {} : workRuntimes[record.engine].acpEnvironment(record, this.tools.env(), dbDir);
+    const environment = local ? workRuntimes[record.engine].acpEnvironment(record, this.tools.env(), dbDir) : this.tools.env();
     const log: AcpLog = (event, fields, level = 'error') => {
-      const details = { terminalId: record.id, engine: record.engine, remote: !!record.remoteEndpoint, ...fields };
+      const details = { terminalId: record.id, engine: record.engine, remote: !local, ...fields };
       this.logs?.write(level, 'acp.' + event, details);
       if (level === 'error') console.error('[ACP]', event, details);
     };
@@ -542,7 +558,7 @@ export class TerminalManager extends EventEmitter {
     }
     let previousTurn = 'idle';
     let connected = false;
-    const mcpServers = record.remoteEndpoint ? [] : await this.taskMcp.mount(record.id);
+    const mcpServers = local ? await this.taskMcp.mount(record.id) : [];
     const session = new WorkAcp(record, env, environment, () => {
       if (this.acp.get(record.id) !== session) return;
       if (connected && !session.state.connected) this.tasks.disconnected(record.id);
@@ -558,9 +574,9 @@ export class TerminalManager extends EventEmitter {
       started: inputId => this.tasks.started(record.id, inputId),
       finished: (inputId, result, reply) => this.tasks.finished(record.id, inputId, result, reply),
       discarded: inputId => this.tasks.discarded(record.id, inputId),
-    }, record.remoteEndpoint ? undefined : this.taskMcp.stdio(record.id), (model, usage) => {
+    }, local ? this.taskMcp.stdio(record.id) : undefined, (model, usage) => {
       void this.usageReporter?.add(model, usage);
-    });
+    }, ssh);
     this.acp.set(record.id, session);
     try {
       const sessionId = await session.open();
@@ -641,7 +657,7 @@ export class TerminalManager extends EventEmitter {
   private async saveRecord(raw: unknown, openProjectId?: string,
     remote?: {endpoint:string; apiKey?:string; useYiKey?:boolean; modelId:string},
     preferences?: Pick<TerminalRecord, 'acpModel' | 'acpModelExplicit' | 'acpReasoningEffort' | 'acpReasoningEffortExplicit' | 'acpPermission' | 'remotePermission'>,
-    options: { background?: boolean; connectOnFirstTask?: boolean; preferredName?: string } = {}) {
+    options: { background?: boolean; connectOnFirstTask?: boolean; preferredName?: string; target?: TerminalRecord['target'] } = {}) {
     const p = z
       .object({
         id: ID.optional(),
@@ -664,6 +680,7 @@ export class TerminalManager extends EventEmitter {
       .parse(raw);
     const workspace = directory(p.workspace);
     const old = p.id ? this.record(p.id) : undefined;
+    if (old?.target) throw new Error('此会话只支持重命名，请新建会话更换目标');
     if (old && p.engine !== old.engine) throw new Error('已有会话不能更换工具，请新建会话');
     if (p.engine !== 'codex' && p.resumePicker)
       throw new Error('请在「旧会话恢复」中填写 ' + workEngines[p.engine].name + ' 会话 ID');
@@ -687,6 +704,7 @@ export class TerminalManager extends EventEmitter {
     const key = old?.id ?? id();
     const mode: WorkMode = old?.mode ?? p.mode ?? 'terminal';
     const sessionSettings = {
+      ...(options.target && { target: options.target }),
       ...(!old && !p.sessionId && mode === 'acp' && !remote && {
         acpModel: this.store.state.settings.desktopAcpDefaults?.[p.engine]?.model ?? 'default',
         acpModelExplicit: false,
@@ -713,7 +731,7 @@ export class TerminalManager extends EventEmitter {
       // A fresh project tab opens its adapter from the workspace after the tab is visible.
       if (mode === 'acp' && !old && (!openProjectId || sessionId || (remote && !options.connectOnFirstTask))) {
         if (sessionId) this.openingSessions.set(sessionId, key);
-        if (!remote) await this.requireAcp(p.engine);
+        if (!remote && !options.target) await this.requireAcp(p.engine);
         const pending = { ...p, ...sessionSettings, sessionId, id: key, mode, workspace, createdAt: Date.now(), updatedAt: Date.now() };
         const opened = await this.connectAcp(pending);
         if (remote) {
@@ -789,7 +807,7 @@ export class TerminalManager extends EventEmitter {
       case 'terminal.acp.open': {
         const record = this.activeRecord(raw);
         if (record.mode !== 'acp') throw new Error('会话已切换到终端');
-        if (!record.remoteEndpoint && !this.acp.get(record.id)?.state.connected) await this.requireAcp(record.engine);
+        if (!record.target && !record.remoteEndpoint && !this.acp.get(record.id)?.state.connected) await this.requireAcp(record.engine);
         const { state } = await this.connectAcp(record);
         this.emit('changed');
         return state;
@@ -1102,6 +1120,7 @@ export class TerminalManager extends EventEmitter {
       case 'terminal.switch': {
         const p = z.object({ id: ID, mode: z.enum(['acp','terminal']) }).strict().parse(raw);
         let record = this.activeRecord(p.id);
+        if (record.target) throw new Error('SSH 和 PowerShell 会话不能转换模式');
         if (record.remoteEndpoint) throw new Error('远程 ACP 会话仅支持远程桌面端');
         if (!workEngines[record.engine].switchModes) throw new Error('此工具的终端和桌面端需要分别新建会话');
         this.processErrors.delete(p.id);
@@ -1126,7 +1145,7 @@ export class TerminalManager extends EventEmitter {
               this.emit('changed');
               return record;
             }
-            if (!activeId && (live.submitted || (record.sessionId && live.session.prefix))) {
+            if (!activeId && (live.submitted || (record.sessionId && live.session?.prefix))) {
               if (record.engine !== 'codex')
                 throw new Error(workEngines[record.engine].name + ' 尚未保存当前终端的会话记录，请等待本轮结束后再切换。');
               throw new Error('尚未取得当前 Codex 会话编号。请在终端输入 /exit，看到恢复编号后再切换。');
@@ -1183,7 +1202,7 @@ export class TerminalManager extends EventEmitter {
       }
       case 'terminal.config.list': {
         const record = this.record(raw);
-        if (record.engine !== 'codex') throw new Error('仅支持 Codex 配置');
+        if (record.target || record.engine !== 'codex') throw new Error('仅支持本地 Codex 配置');
         return this.config.list();
       }
       case 'terminal.config.read': {
@@ -1191,7 +1210,8 @@ export class TerminalManager extends EventEmitter {
           .object({ id: ID, name: z.enum(['config.toml', 'auth.json']) })
           .strict()
           .parse(raw);
-        if (this.record(p.id).engine !== 'codex') throw new Error('仅支持 Codex 配置');
+        const record = this.record(p.id);
+        if (record.target || record.engine !== 'codex') throw new Error('仅支持本地 Codex 配置');
         return this.config.read(p.name);
       }
       case 'terminal.config.save': {
@@ -1205,14 +1225,15 @@ export class TerminalManager extends EventEmitter {
           })
           .strict()
           .parse(raw);
-        if (this.record(p.id).engine !== 'codex') throw new Error('仅支持 Codex 配置');
+        const record = this.record(p.id);
+        if (record.target || record.engine !== 'codex') throw new Error('仅支持本地 Codex 配置');
         return this.config.save(p.name, p.content, p.revision, p.create);
       }
       case 'terminal.restart': {
         const record = this.activeRecord(raw);
         if (this.starting.has(record.id)) throw new Error('终端正在启动，请稍后重试');
         if (record.mode === 'acp') {
-          if (!record.remoteEndpoint) await this.requireAcp(record.engine);
+          if (!record.target && !record.remoteEndpoint) await this.requireAcp(record.engine);
           await this.closeAcp(record.id);
           return (await this.connectAcp(record)).state;
         }
@@ -1220,7 +1241,7 @@ export class TerminalManager extends EventEmitter {
         const cols = process?.pty.cols ?? 100;
         const rows = process?.pty.rows ?? 30;
         this.stop(record.id);
-        if (record.engine !== 'codex' && process) await process.exited;
+        if ((record.target || record.engine !== 'codex') && process) await process.exited;
         return this.start(this.record(record.id), cols, rows);
       }
       case 'terminal.project.create': {
@@ -1311,19 +1332,24 @@ export class TerminalManager extends EventEmitter {
       case 'terminal.session.create': {
         const p = z.object({ projectId: ID, engine: z.enum(engineIds).default('codex'), mode: z.enum(['terminal','acp']), sessionId: z.string().trim().regex(UUID, '会话 ID 格式无效，请填写会话的 UUID').optional(),
           workspace: z.string().min(1).max(4000).optional(),
+          target: sessionTarget.optional(),
           remote:z.object({
             endpoint:z.string().trim().max(4000).transform(remoteEndpoint),
             apiKey:z.string().trim().min(1).max(4000).optional(),
             useYiKey:z.boolean().optional(),
             modelId:z.string().trim().min(1, '请输入模型 ID').max(1024).default(DEFAULT_REMOTE_ACP_MODEL),
-          }).optional() }).parse(raw);
+          }).optional() }).strict().parse(raw);
+        if (p.target && (p.remote || p.sessionId)) throw new Error('不能同时选择多个会话目标');
+        if (p.target?.kind === 'powershell' && p.mode !== 'terminal') throw new Error('PowerShell 仅支持终端');
+        if (p.target?.kind === 'ssh' && p.workspace) throw new Error('SSH 会话不使用本地工作树');
         const project = this.store.state.terminalProjects.find(project => project.id === p.projectId);
         if (!project) throw new Error('项目不存在');
         const targetWorkspace = p.workspace ? directory(p.workspace) : project.workspace;
-        const preferredName = relative(project.workspace, targetWorkspace) !== '' ? basename(targetWorkspace) : undefined;
+        const preferredName = p.target?.kind === 'ssh' ? 'SSH · ' + findServer(this.store, p.target.serverId).name
+          : p.target ? 'PowerShell' : relative(project.workspace, targetWorkspace) !== '' ? basename(targetWorkspace) : undefined;
         return this.saveRecord(
           { name: workEngines[p.engine].name, engine: p.engine, mode: p.mode, sessionId: p.sessionId, workspace: targetWorkspace },
-          project.id, p.remote, undefined, { preferredName },
+          project.id, p.remote, undefined, { preferredName, target: p.target },
         );
       }
       case 'terminal.acp.newChat': {
@@ -1347,7 +1373,7 @@ export class TerminalManager extends EventEmitter {
           ...(reasoningEffort !== undefined && { acpReasoningEffort: reasoningEffort, acpReasoningEffortExplicit: true }),
           acpPermission: view?.permission?.value ?? source.acpPermission,
           remotePermission: remote ? source.remotePermission ?? DEFAULT_REMOTE_PERMISSION : undefined,
-        }, { preferredName });
+        }, { preferredName: source.target ? source.name : preferredName, target: source.target });
       }
       case 'terminal.acp.exportMarkdown': {
         const { id, markdown } = z.object({ id: ID, markdown: z.string().min(1) }).parse(raw);

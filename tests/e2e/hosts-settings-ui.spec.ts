@@ -20,24 +20,40 @@ test('redesigned settings modal, host profile avatar/name, and grouped connectio
       BrowserWindow.getAllWindows()[0].setBounds({ width: 1120, height: 760 });
     });
 
-    // Skip onboarding
+    // Skip onboarding -> dismiss initial learning challenge popup
     await page.getByRole('button', { name: '使用 API Key 登录', exact: true }).click();
     await page.getByRole('button', { name: '跳过登录，直接进入' }).click();
     await expect(page.getByRole('button', { name: '聊天', exact: true })).toBeVisible();
+    await page.getByRole('dialog', { name: '设置', exact: true }).getByRole('button', { name: '后续我再研究看看' }).click();
+
+    // Verify Git menu item is removed from main navigation
+    await expect(page.locator('nav').getByRole('button', { name: 'Git', exact: true })).toHaveCount(0);
 
     // Open redesigned settings menu & modal
     await page.getByRole('button', { name: '设置菜单', exact: true }).click();
     await expect(page.getByRole('button', { name: '设置', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: '关于与更新', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: '问题与反馈', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '问题与反馈', exact: true })).toHaveCount(0);
     await page.getByRole('button', { name: '设置', exact: true }).click();
 
     const settings = page.getByRole('dialog', { name: '设置', exact: true });
     await expect(settings).toBeVisible();
 
-    // Verify fixed height across all sidebar tabs
+    // Verify 外观 is first and active by default, 通知 is below 外观, and 学习清单 is at bottom-left
+    const sidebarTabs = await settings.locator('aside .settings-sidebar-nav button').allTextContents();
+    expect(sidebarTabs).toEqual(['外观', '通知', '模型供应商', 'AI 工具管理', 'YiSpace 主机', 'SSH 管理', '数据管理', '日志', '关于与更新']);
+    await expect(settings.locator('aside .settings-sidebar-nav button').first()).toHaveClass(/selected/);
+    await expect(settings.locator('aside').getByRole('button', { name: '学习清单', exact: true })).toBeVisible();
+
+    // Verify 默认目录 moved into 数据管理, and 问题与反馈 moved into 关于与更新
+    await settings.locator('aside').getByRole('button', { name: '数据管理', exact: true }).click();
+    await expect(settings.getByLabel('新联系人的默认工作目录')).toBeVisible();
+    await settings.locator('aside').getByRole('button', { name: '关于与更新', exact: true }).click();
+    await expect(settings.getByRole('heading', { name: '问题与反馈' })).toBeVisible();
+
+    // Verify fixed height across all sidebar tabs including 通知 and 学习清单
     const heights: number[] = [];
-    for (const name of ['模型供应商', 'YiSpace 主机', '默认目录', '外观', '数据管理', '日志', '下载与更新', '问题与反馈']) {
+    for (const name of ['外观', '通知', '模型供应商', 'AI 工具管理', 'YiSpace 主机', 'SSH 管理', '数据管理', '日志', '关于与更新', '学习清单']) {
       await settings.locator('aside').getByRole('button', { name, exact: true }).click();
       const box = (await settings.boundingBox())!;
       heights.push(Math.round(box.height));

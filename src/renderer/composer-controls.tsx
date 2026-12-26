@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  ArrowUpRight,
   Brain,
   Check,
   ChevronDown,
@@ -467,11 +466,9 @@ export function ComposerModels({
 export function ComposerGit({
   workspace,
   act,
-  openGit,
 }: {
   workspace?: string;
   act: Act;
-  openGit: (id: string) => void;
 }) {
   const [info, setInfo] = useState<WorkspaceBranches | null>(null);
   const [busy, setBusy] = useState(false);
@@ -512,17 +509,14 @@ export function ComposerGit({
         <span>无</span>
       </button>
     );
-  const choose = async (branch?: string) => {
+  const choose = async (branch: string) => {
     if (busy) return;
     setBusy(true);
     try {
       const repo: GitRepository | undefined = await act('git.add', info.root);
       if (!repo) return;
-      if (branch === undefined) openGit(repo.id);
-      else {
-        await act('git.action', { id: repo.id, action: 'branch.switch', name: branch });
-        await refresh();
-      }
+      await act('git.action', { id: repo.id, action: 'branch.switch', name: branch });
+      await refresh();
     } finally {
       setBusy(false);
     }
@@ -555,15 +549,6 @@ export function ComposerGit({
               {branch === info.branch && <Check size={15} />}
             </button>
           ))}
-          <button
-            onClick={() => {
-              close();
-              void choose();
-            }}
-          >
-            打开 Git 工作台
-            <ArrowUpRight size={15} />
-          </button>
         </>
       )}
     </Picker>

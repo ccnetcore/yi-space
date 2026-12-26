@@ -9,10 +9,12 @@ import { FileGlyph, fileSize } from './file-card';
 import { CopyButton } from './copy-button';
 import { useImageZoom } from './use-image-zoom';
 import { avatarImage, defaultAvatar } from '../shared/presets';
+import { useI18n } from './i18n';
 export type Act = (method: string, input?: unknown) => Promise<any>;
 export function TaskResultBadge({ count }: { count: number }) {
+  const { t } = useI18n();
   if (!count) return null;
-  const label = `${count} 个已完成任务待查看`;
+  const label = t('app.badge.completedTasks', { count });
   return (
     <i className="unread task-result-badge" role="img" aria-label={label} title={label}>
       {count > 99 ? '99+' : count}
@@ -20,10 +22,11 @@ export function TaskResultBadge({ count }: { count: number }) {
   );
 }
 export function Avatar({ value = defaultAvatar, size = 42 }: { value?: string; size?: number }) {
+  const { t } = useI18n();
   const image = avatarImage(value);
   return (
     <span className="avatar" style={{ width: size, height: size, fontSize: size * 0.45 }}>
-      {image ? <img src={image} alt="头像" /> : value}
+      {image ? <img src={image} alt={t('common.avatar')} /> : value}
     </span>
   );
 }
@@ -68,6 +71,7 @@ export function Modal({
   hideHeader?: boolean;
   className?: string;
 }) {
+  const { t } = useI18n();
   const backdrop = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const listener = (e: KeyboardEvent) => {
@@ -101,7 +105,7 @@ export function Modal({
         {!hideHeader && (
           <header className="modal-header">
             <h2>{title}</h2>
-            <IconButton title="关闭面板" onClick={onClose}>
+            <IconButton title={t('common.closePanel')} onClick={onClose}>
               <X size={20} />
             </IconButton>
           </header>

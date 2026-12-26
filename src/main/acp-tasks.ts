@@ -48,6 +48,10 @@ interface TaskHost {
   reorder(id: string, inputId: string, beforeId?: string): Promise<void>;
 }
 
+function remoteAgent(record: TerminalRecord) {
+  return !!record.remoteEndpoint || record.target?.kind === 'ssh';
+}
+
 export class AcpTaskService {
   private stopped = false;
   private paused = false;
@@ -163,7 +167,7 @@ export class AcpTaskService {
   }
   private creator(id: string) {
     const record = this.actor(id);
-    if (record.remoteEndpoint) throw new Error('远程 ACP api 仅可执行任务，请在本地 ACP 桌面端发起委派');
+    if (remoteAgent(record)) throw new Error('远程 ACP 仅可执行任务，请在本地 ACP 桌面端发起委派');
     return record;
   }
   private target(creatorId: string, targetId: string) {
@@ -198,7 +202,7 @@ export class AcpTaskService {
           id: record.id,
           name: record.name,
           engine: record.engine,
-          remote: !!record.remoteEndpoint,
+          remote: remoteAgent(record),
           model: record.acpModel,
           connected: !!view?.connected,
           working: !!view?.working,
@@ -428,7 +432,8 @@ export class AcpTaskService {
         const children = this.store.state.acpTasks.some(
           (child) => child.parentTaskId === task.id && activeAcpTask(child),
         );
-        const remote = this.store.state.terminals.find(record => record.id === actorId)?.remoteEndpoint;
+        const receiver = this.store.state.terminals.find(record => record.id === actorId);
+        const remote = receiver && remoteAgent(receiver);
         next.status = children ? 'waiting' : remote && reply.trim() ? 'completed' : 'needs_review';
       }
       if (!activeAcpTask(next)) next.finishedAt = Date.now();
@@ -615,7 +620,7 @@ export class AcpTaskService {
       `创建者会话 ID ${task.creatorId}`,
       task.prompt,
       task.acceptance ? `验收要求\n${task.acceptance}` : '',
-      this.actor(task.targetId).remoteEndpoint
+      remoteAgent(this.actor(task.targetId))
         ? '这是 YiSpace 委派给你的任务。' + acpWorkerScope + '请在本轮最终回复中给出执行结果，YiSpace 会将回复送回创建者。'
         : '这是 YiSpace 委派给你的任务。' + acpWorkerScope + '请使用 yispace 的 task_report 工具上报此 taskId 的结果，status 使用 completed、failed 或 waiting。需要补充信息或等待子任务时上报 waiting。结束本轮后，YiSpace 会通知创建者。',
       '</yispace_task>',

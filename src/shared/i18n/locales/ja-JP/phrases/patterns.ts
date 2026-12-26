@@ -1,0 +1,42 @@
+import type { PhrasePattern } from '../../../types';
+
+export const jaJPPatterns: readonly PhrasePattern[] = [
+  { match: /^授权已过期，请重新登录。$/, replace: '認証の有効期限が切れました。再度ログインしてください。' },
+  {
+    match: /^无法打开授权页面，请重试或使用 API Key 登录。$/,
+    replace: '認証ページを開けませんでした。再試行するか API Key でログインしてください。',
+  },
+  { match: /^无法打开浏览器，请重试。$/, replace: 'ブラウザを開けませんでした。再試行してください。' },
+  {
+    match: /^未能验证授权结果，请返回网页重试或重新发起登录。$/,
+    replace: '認証結果を検証できませんでした。Web ページで再試行するかログインをやり直してください。',
+  },
+  {
+    match: /^你已取消授权，可以重新登录或使用 API Key。$/,
+    replace: '認証をキャンセルしました。再ログインまたは API Key を利用できます。',
+  },
+  { match: /^保存登录信息失败，请重新授权。$/, replace: 'ログイン情報の保存に失敗しました。再度認証してください。' },
+  { match: /^此操作仅允许在主机本机执行$/, replace: 'この操作はローカルホスト上でのみ実行できます。' },
+  { match: /^默认目录必须为绝对路径$/, replace: 'デフォルトディレクトリは絶対パスで指定してください。' },
+  { match: /^当前版本 (.+)$/, replace: '現在のバージョン $1' },
+  { match: /^版本 (.+) · Codex (.+)$/, replace: 'バージョン $1 · Codex $2' },
+  { match: /^当前 (\d+)px$/, replace: '現在 $1px' },
+  { match: /^远程 · (.+)$/, replace: 'リモート · $1' },
+  { match: /^(\d+) 分钟前$/, replace: '$1分前' },
+  { match: /^(\d+) 小时前$/, replace: '$1時間前' },
+  { match: /^(\d+) 天前$/, replace: '$1日前' },
+  { match: /^(\d+) 条$/, replace: '$1 件' },
+  { match: /^(\d+) 个会话$/, replace: '$1 セッション' },
+  { match: /^(\d+) 个仓库$/, replace: '$1 リポジトリ' },
+  { match: /^(\d+) 个文件$/, replace: '$1 ファイル' },
+  { match: /^(\d+) \/ (\d+) 已就绪$/, replace: '$1 / $2 準備完了' },
+  { match: /^在线 (\d+)ms$/, replace: 'オンライン $1ms' },
+  { match: /^当前空间：(.+)（点击切换）$/, replace: '現在のスペース：$1（クリックして切替）' },
+  { match: /^(.+)模式即将开放$/, replace: '$1 モードは近日公開予定です' },
+  { match: /^已获取 (\d+) 个模型，可选择默认模型。$/, replace: '$1 件のモデルを取得しました。' },
+  { match: /^已应用到 (\d+) 位 AI 伙伴。$/, replace: '$1 名の AI パートナーに適用しました。' },
+  { match: /^本轮用时 (.+)$/, replace: '所要時間 $1' },
+  { match: /^(\d+)小时 (\d+)分 (\d+)秒$/, replace: '$1時間 $2分 $3秒' },
+  { match: /^(\d+)分 (\d+)秒$/, replace: '$1分 $2秒' },
+  { match: /^(\d+)秒$/, replace: '$1秒' },
+];

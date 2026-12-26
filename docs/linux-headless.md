@@ -49,10 +49,12 @@ sudo journalctl -u yispace -b --no-pager  # 查看本次开机以来的服务日
 
 ## 安装与手动更新
 
-在使用 systemd 的 Linux x64 机器上，把可信来源的 `install.sh`、`yispace-headless-linux-x64.tar.gz`、同名 `.tar.gz.sha256` 放在同一目录。校验文件用于检查传输完整性，不能替代可信来源。
+在使用 systemd 的 Linux x64 机器上，从可信的 Release 下载 `yispace-linux-x64-install.sh`，进入下载目录执行以下命令。在线安装只需这一个脚本和 `curl`。
+
+脚本优先使用当前目录的 `yispace-linux-x64.tar.gz` 和 `yispace-linux-x64.tar.gz.sha256`。缺少任一文件时，从 CNB 下载与脚本同版本的两个文件；下载或校验失败再尝试 GitHub。完整的本地文件校验失败时停止，不覆盖本地文件。`--file` 只使用指定包及其同名校验文件，`--offline` 禁止所有下载。
 
 ```sh
-sudo bash ./install.sh
+sudo bash ./yispace-linux-x64-install.sh
 yispace -v
 sudo yispace doctor
 sudo yispace status --json
@@ -63,11 +65,11 @@ sudo yispace status --json
 仅手动更新，不轮询新版本。先等待正在执行的任务结束，备份配置、密钥、工作目录和数据（停服复制或使用 SQLite 一致性备份）。将新包和同名校验文件放在一起，执行：
 
 ```sh
-sudo yispace update --file ./yispace-headless-linux-x64.tar.gz
+sudo yispace update --file ./yispace-linux-x64.tar.gz
 sudo yispace status --json
 ```
 
-旧版尚无 `yispace` 命令时，用新包配套的 `sudo bash ./install.sh --file ./yispace-headless-linux-x64.tar.gz` 升级。更新会重启服务并短暂断开会话，不覆盖已有 YAML。新服务未能启动时安装器尝试切回旧程序，不能自动回滚数据库。保留旧版本及备份直至确认数据正常。
+旧版尚无 `yispace` 命令时，用新包配套的 `sudo bash ./yispace-linux-x64-install.sh --file ./yispace-linux-x64.tar.gz` 升级。更新会重启服务并短暂断开会话，不覆盖已有 YAML。新服务未能启动时安装器尝试切回旧程序，不能自动回滚数据库。保留旧版本及备份直至确认数据正常。
 
 ## WS 与设备配对
 

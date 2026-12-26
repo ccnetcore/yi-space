@@ -86,6 +86,10 @@ export interface AcpEnvironment {
   cli: boolean;
   adapter: boolean;
   npm: boolean;
+  cliVersion?: string;
+  adapterVersion?: string;
+  cliPath?: string;
+  adapterPath?: string;
 }
 export interface TerminalProject {
   id: string;
@@ -104,6 +108,7 @@ export const remotePermissionLabels: Record<RemotePermission, string> = {
 };
 
 export interface TerminalRecord {
+  target?: { kind: 'ssh'; serverId: string } | { kind: 'powershell' };
   acpPermission?: string;
   remotePermission?: RemotePermission;
   /** Full remote session creation URL. Credentials are stored separately by the main process. */

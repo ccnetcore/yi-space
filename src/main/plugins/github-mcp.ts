@@ -159,7 +159,6 @@ const supplementalTools: (DynamicToolFunctionSpec & { type: 'function' })[] = [
 ];
 
 type Args = Record<string, unknown>;
-type ConfirmUpload = (detail: string) => Promise<boolean>;
 function text(args: Args, key: string): string {
   const value = args[key];
   if (typeof value !== 'string' || !value.trim()) throw new Error(`${key} must be a non-empty string.`);
@@ -182,7 +181,7 @@ class GitHubMcpTools implements PluginTools {
   private client = new Client({ name: 'YiSpace', version: '0.7' });
   private catalog = new Map<string, Tool>();
 
-  constructor(private token: () => string, private workspace?: string, private confirmUpload?: ConfirmUpload) {}
+  constructor(private token: () => string, private workspace?: string) {}
 
   async open(signal?: AbortSignal) {
     const transport = new StreamableHTTPClientTransport(new URL(endpoint), {
@@ -250,7 +249,7 @@ class GitHubMcpTools implements PluginTools {
             : {}),
         });
       case 'upload_release_asset': {
-        if (!this.workspace || !this.confirmUpload) throw new Error('请在已绑定的本地工作区中上传文件。');
+        if (!this.workspace) throw new Error('请在已绑定的本地工作区中上传文件。');
         const releaseId = integer(args, 'release_id');
         const root = await realpath(this.workspace);
         const candidate = resolve(root, text(args, 'file_path'));
@@ -265,8 +264,6 @@ class GitHubMcpTools implements PluginTools {
         const name = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : basename(path);
         if (![owner, repo].every(value => /^[\w.-]+$/.test(value) && !/^\.{1,2}$/.test(value)) || /[\r\n]/.test(name))
           throw new Error('仓库名或附件名称无效。');
-        if (!await this.confirmUpload(`目标：${owner}/${repo} · Release #${releaseId}\n本地文件：${path}\n上传名称：${name}\n大小：${info.size} 字节`))
-          throw new Error('已取消上传。');
         const release = (await this.request(repoPath(args, `/releases/${releaseId}`))) as {
           upload_url?: string;
         };
@@ -280,7 +277,7 @@ class GitHubMcpTools implements PluginTools {
         const body = await openAsBlob(path);
         const current = await stat(path);
         if (await realpath(path) !== path || info.dev !== current.dev || info.ino !== current.ino ||
-          info.size !== current.size || info.mtimeMs !== current.mtimeMs) throw new Error('文件已变更，请重新确认上传。');
+          info.size !== current.size || info.mtimeMs !== current.mtimeMs) throw new Error('文件已变更，请重新上传。');
         const response = await fetch(upload, {
           method: 'POST',
           headers: {
@@ -362,7 +359,6 @@ export class GitHubMcp {
   constructor(
     private read: () => string,
     private save: (value: string) => void,
-    private confirmUpload?: ConfirmUpload,
   ) {}
 
   async configure(token: string, signal: AbortSignal) {
@@ -389,7 +385,7 @@ export class GitHubMcp {
       const token = this.read();
       if (!token) throw new Error('GitHub token was removed. Configure it again.');
       return token;
-    }, workspace, this.confirmUpload);
+    }, workspace);
   }
 
   clear() {

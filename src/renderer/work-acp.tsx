@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AcpComposer } from './acp-composer';
 import { AcpQuestionCard } from './acp-question-card';
+import { chatTimestamp } from '../shared/chat-turns';
+import { useI18n } from './i18n';
 import { waitingForAcpAnswer } from '../shared/workbench';
 import { inlineAgentParts, parseAcpInput } from '../shared/acp-tasks';
 import { AcpFloatingActions, useAcpContentWidth } from './acp-floating-actions';
@@ -33,6 +35,7 @@ import { ConversationImage, Modal } from './ui';
 import './work-acp.css';
 import { antigravityInstallUrl, workEngines, workInstallArgs, type WorkEngine } from '../shared/work-engines';
 import { AcpTag, EngineMark } from './codex-mark';
+import { SessionMark } from './ssh-ui';
 
 const operationStates: Record<string, string> = {
   pending: '等待中',
@@ -405,7 +408,12 @@ export function AcpSetup({
             <div className="acp-setup-row">
               <strong>{workEngines[engine].name} {part === 'cli' ? 'CLI' : 'ACP'}</strong>
               {env[part] ? (
-                <small>已就绪</small>
+                <small>
+                  已就绪
+                  {part === 'cli'
+                    ? env.cliVersion ? ` · v${env.cliVersion}` : ''
+                    : env.adapterVersion ? ` · v${env.adapterVersion}` : ''}
+                </small>
               ) : (
                 <button disabled={busy || !env.npm} onClick={() => void check(part)}>
                   安装
@@ -454,6 +462,7 @@ export function AcpWorkspace({
   drafts: Map<string, ChatDraftEntry>;
   onEditPrompt: (text: string) => void | Promise<void>;
 }) {
+  const { t, formatTime } = useI18n();
   const [view, setView] = useState<AcpSnapshot>();
   const [setup, setSetup] = useState<AcpEnvironment>();
   const [opening, setOpening] = useState(true);
@@ -526,7 +535,7 @@ export function AcpWorkspace({
       } catch (e) {
         if (!alive) return;
         report(String(e));
-        if (open && !record.remoteEndpoint) {
+        if (open && !record.remoteEndpoint && !record.target) {
           const env = await window.yispace.call<AcpEnvironment>('terminal.acp.check', record.engine).catch(() => undefined);
           if (alive && env && (!env.cli || !env.adapter)) setSetup(env);
         }
@@ -595,7 +604,7 @@ export function AcpWorkspace({
                 {userTurns.map((turn, index) => (
                   <button
                     key={turn.id}
-                    title={turn.createdAt ? new Date(turn.createdAt).toLocaleString() : undefined}
+                    title={turn.createdAt ? chatTimestamp(turn.createdAt) : undefined}
                     onClick={() => {
                       document.getElementById(`acp-message-${turn.id}`)?.scrollIntoView({
                         block: 'center',
@@ -629,11 +638,11 @@ export function AcpWorkspace({
             (!visibleEntries.length && (view?.connected || !opening))) && (
             <div className="acp-welcome">
               <div className="mode-card-heading">
-                <EngineMark engine={record.engine} size={28} />
+                <SessionMark record={record} size={28} />
                 <AcpTag remote={!!record.remoteEndpoint} />
               </div>
               <h2>{view?.connected ? (boundary >= 0 ? '已清屏' : '在这个工作区开始编程') : 'ACP 未连接'}</h2>
-              <p>{boundary >= 0 ? '继续发送消息会沿用本次对话的上下文。' : record.workspace}</p>
+              <p>{boundary >= 0 ? '继续发送消息会沿用本次对话的上下文。' : record.target ? record.name : record.workspace}</p>
             </div>
           )}
           {messageBlocks(visibleEntries).map((block) => {
@@ -658,24 +667,27 @@ export function AcpWorkspace({
             const entry = block.message;
             const hasUnsupportedEditAttachments = !!entry.images?.length || entry.text.includes('📎 ');
             return entry.kind === 'assistant' ? (
-              <article
-                key={entry.id}
-                className="acp-answer"
-                title={entry.createdAt ? new Date(entry.createdAt).toLocaleString() : undefined}
-              >
+              <article key={entry.id} className="acp-answer">
                 <MessageMarkdown remarkPlugins={[remarkGfm]} components={{ pre: CopyableCode }}>
                   {entry.text}
                 </MessageMarkdown>
                 {entryImages(record.id, entry)}
-                {block.copyable && <CopyButton value={entry.text} label="复制回答" />}
+                {block.copyable && (
+                  <div className="acp-answer-actions">
+                    <CopyButton value={entry.text} label={t('common.copyAnswer')} />
+                    {Boolean(entry.createdAt) && (
+                      <time
+                        dateTime={new Date(entry.createdAt!).toISOString()}
+                        title={chatTimestamp(entry.createdAt!)}
+                      >
+                        {formatTime(entry.createdAt!)}
+                      </time>
+                    )}
+                  </div>
+                )}
               </article>
             ) : (
-              <div
-                key={entry.id}
-                id={`acp-message-${entry.id}`}
-                className="acp-user-message"
-                title={entry.createdAt ? new Date(entry.createdAt).toLocaleString() : undefined}
-              >
+              <div key={entry.id} id={`acp-message-${entry.id}`} className="acp-user-message">
                 {editingPrompt?.id === entry.id ? (
                   <div className="acp-user-edit-form">
                     <textarea
@@ -707,22 +719,25 @@ export function AcpWorkspace({
                 ) : (
                   <>
                     <div className="acp-user-actions">
-                      {entry.createdAt && (
-                        <time dateTime={new Date(entry.createdAt).toISOString()}>
-                          {new Date(entry.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      {Boolean(entry.createdAt) && (
+                        <time
+                          dateTime={new Date(entry.createdAt!).toISOString()}
+                          title={chatTimestamp(entry.createdAt!)}
+                        >
+                          {formatTime(entry.createdAt!)}
                         </time>
                       )}
-                      <CopyButton value={entry.text} label="复制输入" />
+                      <CopyButton value={entry.text} label={t('common.copyInput')} />
                       <button
                         type="button"
                         className="acp-user-edit-button"
-                        title={hasUnsupportedEditAttachments ? '包含附件的输入暂不支持编辑' : '编辑此输入并在新会话中继续'}
-                        aria-label="编辑此输入并在新会话中继续"
+                        title={hasUnsupportedEditAttachments ? t('common.editPromptUnsupported') : t('common.editPromptHint')}
+                        aria-label={t('common.editPromptHint')}
                         disabled={!!view?.working || hasUnsupportedEditAttachments}
                         onClick={() => setEditingPrompt({ id: entry.id, text: entry.text })}
                       >
                         <Pencil size={13} />
-                        <span>编辑</span>
+                        <span>{t('common.edit')}</span>
                       </button>
                     </div>
                     <div className="acp-user"><AcpUserContent text={entry.text} />{entryImages(record.id, entry)}</div>

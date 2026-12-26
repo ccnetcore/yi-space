@@ -57,6 +57,7 @@ export type PanelWidthKey =
   | 'connectionsList'
   | 'members';
 export interface Settings {
+  sshServers?: import('./ssh').SshServer[];
   desktopAcpDefaults?: Partial<Record<import('./work-engines').WorkEngine, {
     model: string;
     reasoningEffort: ReasoningEffort;
@@ -85,6 +86,7 @@ export interface Settings {
   workspaceRoot: string;
   concurrency: number;
   theme: 'dark' | 'light' | 'system';
+  locale?: import('./i18n').LocaleCode;
   fontSize: number;
   terminalFontSize?: number;
   sidebarWidth?: number;
@@ -95,6 +97,8 @@ export interface Settings {
   signedOut?: boolean;
   presetAgentsVersion?: number;
   userProfile?: UserProfile;
+  notifications?: import('./learning').NotificationSettings;
+  learning?: import('./learning').LearningState;
 }
 export type PermissionMode = 'approval' | 'readonly' | 'full';
 export interface Agent {

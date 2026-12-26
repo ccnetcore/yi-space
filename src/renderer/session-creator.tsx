@@ -1,20 +1,25 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Pencil } from 'lucide-react';
 import type { Snapshot } from '../shared/types';
+import type { SshServer } from '../shared/ssh';
 import { DEFAULT_REMOTE_ACP_ENDPOINT, DEFAULT_REMOTE_ACP_MODEL, type WorkEngine } from '../shared/work-engines';
 import type { TerminalProject, TerminalRecord, WorkMode } from '../shared/workbench';
 import { usesYxCatalog } from '../shared/model-catalog';
 import { WorktreeDirectory, useWorktreePlan } from './worktree-directory';
 import { ModePicker, type SessionChoice } from './terminal-projects';
 import { IconButton, Modal } from './ui';
+import { markWorktreePrepared, trackLearning } from './learning-tracker';
 
 export interface SessionOptions {
+  target?: TerminalRecord['target'];
   sessionId?: string;
   workspace?: string;
   remote?: { endpoint: string; apiKey?: string; useYiKey: boolean; modelId: string };
 }
 
-export function SessionCreator({ project, provider, create, resume, close }: {
+export function SessionCreator({ project, provider, servers, manageSsh, create, resume, close }: {
+  servers: SshServer[];
+  manageSsh: () => void;
   project: TerminalProject;
   provider: Snapshot['provider'];
   create: (mode: WorkMode, engine: WorkEngine, options: SessionOptions) => Promise<void>;
@@ -31,21 +36,24 @@ export function SessionCreator({ project, provider, create, resume, close }: {
   const ready = !worktree || !!prepared || (!!candidate && !candidate.error);
   const busy = !!phase;
   const dismiss = () => { if (!busy) close(); };
-  async function start(mode: WorkMode, engine: WorkEngine, connection?: SessionOptions['remote']) {
-    if (!ready || busy) return;
+  async function start(mode: WorkMode, engine: WorkEngine, options: SessionOptions = {}) {
+    const ssh = options.target?.kind === 'ssh';
+    if ((!ssh && !ready) || busy) return;
     setError('');
-    let workspace = prepared;
+    let workspace = ssh ? '' : prepared;
     try {
-      if (worktree && !workspace && candidate) {
+      if (!ssh && worktree && !workspace && candidate) {
         setPhase('worktree');
         workspace = await window.yispace.call<string>('git.worktree.create', { path: project.workspace, name: candidate.name });
+        markWorktreePrepared(workspace);
+        trackLearning('git_installed');
         setPrepared(workspace);
       }
       setPhase('session');
-      await create(mode, engine, { workspace: workspace || undefined, remote: connection });
+      await create(mode, engine, { ...options, workspace: workspace || undefined });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
-      if (worktree && !workspace && candidate) {
+      if (!ssh && worktree && !workspace && candidate) {
         setName(candidate.name);
         refresh();
       }
@@ -73,11 +81,11 @@ export function SessionCreator({ project, provider, create, resume, close }: {
       <form className="workbench-form" onSubmit={e => {
         e.preventDefault();
         const data = new FormData(e.currentTarget);
-        void start('acp', 'antigravity', {
+        void start('acp', 'antigravity', { remote: {
           endpoint: String(data.get('endpoint') ?? DEFAULT_REMOTE_ACP_ENDPOINT).trim(),
           apiKey: String(data.get('apiKey') ?? '').trim() || undefined, useYiKey: data.has('useYiKey'),
           modelId: String(data.get('modelId') ?? DEFAULT_REMOTE_ACP_MODEL).trim(),
-        });
+        } });
       }}>
         <RemoteConnectionCredentials provider={provider} saving={busy} />
         <RemoteConnectionField name="modelId" initialValue={DEFAULT_REMOTE_ACP_MODEL} saving={busy} />
@@ -87,6 +95,8 @@ export function SessionCreator({ project, provider, create, resume, close }: {
     </Modal>
   );
   return <ModePicker project={project} choose={choose} close={dismiss} workspace={directoryPicker}
+    servers={servers} manageSsh={manageSsh} error={error}
+    launchTarget={(target, mode, engine) => void start(mode, engine, { target })}
     busy={busy} canCreate={ready} worktreeActive={worktree} worktreeName={worktree ? (candidate?.name || name || '') : undefined} />;
 }
 

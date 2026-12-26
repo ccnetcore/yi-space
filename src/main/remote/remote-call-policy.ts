@@ -39,7 +39,7 @@ const blockedMethods = new Set([
 ]);
 
 export function remoteCallDenial(method: string, params: unknown) {
-  if (blockedMethods.has(method) || method.startsWith('host.') || method.startsWith('window.')) {
+  if (blockedMethods.has(method) || method.startsWith('host.') || method.startsWith('window.') || method.startsWith('ssh.')) {
     return { code: 'PERMISSION_DENIED', message: '此操作仅允许在主机本机执行' };
   }
   if (

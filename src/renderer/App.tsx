@@ -38,14 +38,12 @@ import {
   TerminalSquare,
   ChevronsDownUp,
   EyeOff,
-  GitBranch,
   Plug,
   Puzzle,
   ChevronDown,
   ChevronLeft,
   Check,
   ExternalLink,
-  MessageSquare,
 } from 'lucide-react';
 import { MessageMarkdown as Markdown } from './message-markdown';
 import remarkGfm from 'remark-gfm';
@@ -67,7 +65,6 @@ import { ChatComposer } from './chat-composer';
 import { CopyButton, CopyableCode } from './copy-button';
 import { TerminalPage, type WorkspaceFiles } from './terminal-page';
 import { SchedulesPage } from './schedules-page';
-import { GitPage } from './git-page';
 import { ConnectionsPage } from './connections-page';
 import { PluginsPage } from './plugins-page';
 import { ConversationList, UnreadBadge } from './conversation-list';
@@ -83,13 +80,18 @@ import { USER_CONSOLE_URL } from '../shared/provider';
 import { usesYxCatalog } from '../shared/model-catalog';
 import { UpdateNotice } from './update-panel';
 import { LoginPage } from './login-page';
+import { I18nProvider, normalizeLocale, readStoredLocale, writeStoredLocale, type LocaleCode, type MessageKey, type TranslationParams } from './i18n';
+import { i18n } from '../shared/i18n';
 import { YxUsageMenu } from './yxai-usage';
+import { InAppNotificationStack, useAgentNotificationMonitor } from './notifications';
+import { LearningCelebrationToast } from './learning-panel';
+import { observeLearningAction, selectLearningTask, trackLearning } from './learning-tracker';
 import './workbench.css';
 import './hosts.css';
 type Panel =
   | { type: 'agent'; id?: string }
   | { type: 'group'; id?: string; mode?: 'add' | 'remove' }
-  | { type: 'settings'; tab?: string; autoOpenPair?: boolean }
+  | { type: 'settings'; tab?: string; autoOpenPair?: boolean; rev?: number }
   | { type: 'memory'; agentId: string; conversationId?: string }
   | { type: 'task'; taskId?: string; runId?: string }
   | { type: 'desktopTask'; id: string }
@@ -98,6 +100,13 @@ type Panel =
   | { type: 'delete'; id: string };
 export function App() {
   const [state, setState] = useState<Snapshot>();
+  const [locale, setLocaleState] = useState<LocaleCode>(() => readStoredLocale());
+  const t = useCallback((key: MessageKey, params?: TranslationParams) => i18n.t(key, params, locale), [locale]);
+  const translateText = useCallback((text: string) => i18n.translateText(text, locale), [locale]);
+  const autoOpenedLearningRef = useRef(false);
+  const stateRef = useRef<Snapshot | undefined>(undefined);
+  stateRef.current = state;
+  useAgentNotificationMonitor(state);
   const [hostContext, setHostContext] = useState<HostContext>({ mode: 'local', activeHostId: 'local', hostName: '本机 YiSpace', status: 'local' });
   const [hostManagement, setHostManagement] = useState<HostManagementSnapshot>();
   const [showHostMenu, setShowHostMenu] = useState(false);
@@ -114,7 +123,6 @@ export function App() {
     setScheduleView(undefined);
     setLastScheduleId('');
     setDesktopTarget(undefined);
-    setGitTarget(undefined);
     setPanel(undefined);
     setAgentCard(undefined);
     setContactId('user');
@@ -158,7 +166,7 @@ export function App() {
   }, [drafts, state?.conversations, state?.settings.onboarded]);
   const [sidebarWidth, setSidebarWidth] = usePanelSize(state?.settings.sidebarWidth, 290, 'width');
   const [error, setError] = useState('');
-  const [nav, setNav] = useState<'chats' | 'contacts' | 'tasks' | 'terminals' | 'git' | 'connections' | 'plugins'>(
+  const [nav, setNav] = useState<'chats' | 'contacts' | 'tasks' | 'terminals' | 'connections' | 'plugins'>(
     'chats',
   );
   const [ordinaryChat, setOrdinaryChat] = useState('');
@@ -166,7 +174,6 @@ export function App() {
   const [lastScheduleId, setLastScheduleId] = useState('');
   const scopeId = scheduleView?.id;
   const [desktopTarget, setDesktopTarget] = useState<{ id: string }>();
-  const [gitTarget, setGitTarget] = useState<{ id: string; branch?: string; request?: number }>();
   const workspaceFiles = useRef<WorkspaceFiles>(null);
   const [contactId, setContactId] = useState('user');
   const [query, setQuery] = useState('');
@@ -185,17 +192,26 @@ export function App() {
   const [showMenu, setShowMenu] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   useEffect(() => {
-    if (state?.settings.onboarded === false) {
+    if (!state) return;
+    if (!state.settings.onboarded) {
+      autoOpenedLearningRef.current = false;
       setScheduleView(undefined);
       setPanel(undefined);
       setShowMenu(false);
       setAgentCard(undefined);
+      return;
     }
-  }, [state?.settings.onboarded]);
+    if (!autoOpenedLearningRef.current) {
+      autoOpenedLearningRef.current = true;
+      if (!state.settings.learning?.accepted) {
+        setPanel({ type: 'settings', tab: 'learning', rev: Date.now() });
+      }
+    }
+  }, [state, state?.settings.onboarded, state?.settings.learning?.accepted]);
   useEffect(() => {
     if (!showMenu) return;
     const outside = (event: PointerEvent) => {
-      if (!(event.target instanceof Element) || !event.target.closest('.nav-menu, [aria-label="设置菜单"]'))
+      if (!(event.target instanceof Element) || !event.target.closest('.nav-menu, .rail-bottom'))
         setShowMenu(false);
     };
     const escape = (event: KeyboardEvent) => {
@@ -287,7 +303,9 @@ export function App() {
           if (!path) return false;
           routedInput = { id: typeof input === 'string' ? input : (input as { id: string }).id, path };
         }
+        const prevSnapshot = stateRef.current;
         const result = await window.yispace.call(method, routedInput);
+        observeLearningAction(method, routedInput, result, prevSnapshot);
         await refresh();
         return result;
       } catch (e) {
@@ -312,6 +330,25 @@ export function App() {
       document.removeEventListener('drop', preventFileNavigation);
     };
   }, []);
+  useEffect(() => {
+    if (state?.settings.locale) {
+      setLocaleState(normalizeLocale(state.settings.locale));
+    }
+  }, [state?.settings.locale]);
+  const changeLocale = useCallback(
+    async (next: LocaleCode) => {
+      const normalized = normalizeLocale(next);
+      setLocaleState(normalized);
+      writeStoredLocale(normalized);
+      try {
+        await window.yispace.call('locale.set', { locale: normalized });
+        await refresh();
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    },
+    [refresh],
+  );
   useEffect(() => {
     if (!error) return;
     const timer = setTimeout(() => setError(''), 10000);
@@ -429,6 +466,7 @@ export function App() {
     setShowHostMenu(false);
     try {
       const context = await window.yispace.call<HostContext>('host.switch', id);
+      if (id !== 'local') trackLearning('remote_host_connect');
       setHostContext(context);
       const snapshot = await window.yispace.call<HostManagementSnapshot>('host.get');
       setHostManagement(snapshot);
@@ -443,12 +481,12 @@ export function App() {
     directoryResolver.current = undefined;
   }
   return (
-    <>
+    <I18nProvider locale={locale} onChangeLocale={changeLocale}>
       <div className="titlebar">
         <span className="titlebar-brand">
-          YiSpace <span className="titlebar-sub">意空间</span>
+          YiSpace {(locale === 'zh-CN' || locale === 'zh-TW') && <span className="titlebar-sub">{t('login.brandSub')}</span>}
           {state?.appVersion && (
-            <span className="titlebar-version" aria-label={`当前版本 ${state.appVersion}`}>
+            <span className="titlebar-version" aria-label={t('app.currentVersionAria', { version: state.appVersion })}>
               v{state.appVersion}
             </span>
           )}
@@ -456,19 +494,19 @@ export function App() {
             <span className={`titlebar-host ${hostContext.status}`}>
               <HostAvatar value={hostContext.avatar} size={18} />
               <span className={`host-status-dot ${hostContext.status}`} />
-              <span className="titlebar-host-name">远程 · {hostContext.hostName}</span>
-              <button type="button" onClick={() => void switchHost('local')}>切回本机</button>
+              <span className="titlebar-host-name">{t('app.remotePrefix', { name: hostContext.hostName })}</span>
+              <button type="button" onClick={() => void switchHost('local')}>{t('app.switchToLocal')}</button>
             </span>
           )}
         </span>
         <div className="window-controls">
-          <IconButton title="最小化" onClick={() => void act('window.minimize')}>
+          <IconButton title={t('app.window.minimize')} onClick={() => void act('window.minimize')}>
             <Minus size={16} />
           </IconButton>
-          <IconButton title="最大化或还原" onClick={() => void act('window.maximize')}>
+          <IconButton title={t('app.window.maximize')} onClick={() => void act('window.maximize')}>
             <Square size={13} />
           </IconButton>
-          <IconButton title="关闭到托盘" onClick={() => void act('window.close')}>
+          <IconButton title={t('app.window.closeToTray')} onClick={() => void act('window.close')}>
             <X size={19} />
           </IconButton>
         </div>
@@ -477,23 +515,23 @@ export function App() {
         <div className={`remote-connection-banner ${hostContext.status}`} role="status">
           <span>
             {hostContext.status === 'revoked'
-              ? `「${hostContext.hostName}」已移除此设备的授权，请重新配对或切回本机。`
-              : `与「${hostContext.hostName}」连接已断开，正在尝试重连${hostContext.attempt ? `（第 ${hostContext.attempt} 次）` : ''}…`}
+              ? t('app.remote.revoked', { name: hostContext.hostName })
+              : t('app.remote.disconnected', { name: hostContext.hostName, attempt: hostContext.attempt ? t('app.remote.attempt', { count: hostContext.attempt }) : '' })}
           </span>
-          {hostContext.status !== 'revoked' && <button onClick={() => void window.yispace.call('host.remote.reconnect', hostContext.activeHostId).catch((reason) => setError(String(reason)))}>立即重连</button>}
-          <button onClick={() => void switchHost('local')}>切回本机</button>
+          {hostContext.status !== 'revoked' && <button onClick={() => void window.yispace.call('host.remote.reconnect', hostContext.activeHostId).catch((reason) => setError(String(reason)))}>{t('app.remote.reconnectNow')}</button>}
+          <button onClick={() => void switchHost('local')}>{t('app.switchToLocal')}</button>
         </div>
       )}
       {error && (
         <div className="toast" role="alert">
-          <span>{error}</span>
-          <IconButton title="关闭提示" onClick={() => setError('')}>
+          <span>{translateText(error)}</span>
+          <IconButton title={t('app.toast.close')} onClick={() => setError('')}>
             <X size={18} />
           </IconButton>
         </div>
       )}
       {!state ? (
-        <Empty title="正在打开 YiSpace…" />
+        <Empty title={t('app.opening')} />
       ) : !state.settings.onboarded ? (
         <main className="onboarding">
           <LoginPage state={state} act={act} />
@@ -505,8 +543,8 @@ export function App() {
               <button
                 type="button"
                 className={`brand-mark host-switcher-btn ${hostContext.mode === 'remote' ? `remote-${hostContext.status}` : ''}`}
-                title={`当前空间：${hostContext.hostName}（点击切换）`}
-                aria-label="切换 YiSpace 空间"
+                title={t('app.host.currentTitle', { name: hostContext.hostName })}
+                aria-label={t('app.host.switchAria')}
                 aria-expanded={showHostMenu}
                 onClick={() => setShowHostMenu((open) => !open)}
               >
@@ -516,9 +554,9 @@ export function App() {
               {showHostMenu && (
                 <div className="host-switch-menu" role="menu">
                   <div className="host-switch-header">
-                    <strong>YiSpace 空间</strong>
+                    <strong>{t('app.host.spaceTitle')}</strong>
                     <span className={`host-switch-mode-tag ${hostContext.mode}`}>
-                      {hostContext.mode === 'local' ? '本机' : '远程'}
+                      {hostContext.mode === 'local' ? t('app.host.local') : t('app.host.remote')}
                     </span>
                   </div>
                   <button
@@ -615,7 +653,7 @@ export function App() {
             </div>
             <nav>
               <IconButton
-                title="聊天"
+                title={t('app.nav.chats')}
                 active={nav === 'chats'}
                 onClick={() => {
                   openOrdinaryChat();
@@ -625,7 +663,7 @@ export function App() {
                 <UnreadBadge count={unreadCount} />
               </IconButton>
               <IconButton
-                title="通讯录"
+                title={t('app.nav.contacts')}
                 active={nav === 'contacts'}
                 onClick={() => {
                   setNav('contacts');
@@ -635,7 +673,7 @@ export function App() {
                 <ContactRound size={26} />
               </IconButton>
               <IconButton
-                title="终端与桌面端"
+                title={t('app.nav.terminals')}
                 active={nav === 'terminals'}
                 onClick={() => {
                   setNav('terminals');
@@ -645,12 +683,13 @@ export function App() {
                 <TerminalSquare size={25} />
               </IconButton>
               <IconButton
-                title="任务"
+                title={t('app.nav.tasks')}
                 active={nav === 'tasks'}
                 onClick={() => {
                   setPanel(undefined);
                   setNav('tasks');
                   setTaskSource('all');
+                  trackLearning('tasks_browse');
                   setQuery('');
                 }}
               >
@@ -658,17 +697,7 @@ export function App() {
                 <TaskResultBadge count={notifications.total} />
               </IconButton>
               <IconButton
-                title="Git"
-                active={nav === 'git'}
-                onClick={() => {
-                  setNav('git');
-                  setPanel(undefined);
-                }}
-              >
-                <GitBranch size={25} />
-              </IconButton>
-              <IconButton
-                title="连接"
+                title={t('app.nav.connections')}
                 active={nav === 'connections'}
                 onClick={() => {
                   setNav('connections');
@@ -677,13 +706,13 @@ export function App() {
               >
                 <Plug size={25} />
               </IconButton>
-              <IconButton title="插件" active={nav==='plugins'} onClick={()=>{setNav('plugins');setPanel(undefined);}}><Puzzle size={25}/></IconButton>
+              <IconButton title={t('app.nav.plugins')} active={nav==='plugins'} onClick={()=>{setNav('plugins');setPanel(undefined);}}><Puzzle size={25}/></IconButton>
             </nav>
             <div className="rail-bottom">
               {state.provider.hasKey && usesYxCatalog(state.provider.baseUrl) && (
                 <YxUsageMenu key={state.provider.revision} revision={state.provider.revision} act={act} />
               )}
-              <IconButton title="设置菜单" active={showMenu} onClick={() => setShowMenu(!showMenu)}>
+              <IconButton title={t('app.nav.settingsMenu')} active={showMenu} onClick={() => setShowMenu(!showMenu)}>
                 <Settings size={24} />
               </IconButton>
             </div>
@@ -697,7 +726,7 @@ export function App() {
                   }}
                 >
                   <Settings size={16} aria-hidden="true" />
-                  <span>设置</span>
+                  <span>{t('app.menu.settings')}</span>
                 </button>
                 <button
                   type="button"
@@ -707,17 +736,7 @@ export function App() {
                   }}
                 >
                   <Download size={16} aria-hidden="true" />
-                  <span>关于与更新</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPanel({ type: 'settings', tab: 'contact' });
-                    setShowMenu(false);
-                  }}
-                >
-                  <MessageSquare size={16} aria-hidden="true" />
-                  <span>问题与反馈</span>
+                  <span>{t('app.menu.about')}</span>
                 </button>
                 <div className="nav-menu-divider" />
                 <button
@@ -738,13 +757,12 @@ export function App() {
                   }}
                 >
                   <LogOut size={16} aria-hidden="true" />
-                  <span>{loggingOut ? '正在退出登录…' : '退出登录'}</span>
+                  <span>{loggingOut ? t('app.menu.loggingOut') : t('app.menu.logout')}</span>
                 </button>
               </div>
             )}
           </aside>
-          <TerminalPage workspaceFiles={workspaceFiles} state={state} act={act} active={nav === 'terminals'} target={desktopTarget} openChat={openChat} openGit={(id, branch) => { setGitTarget({ id, branch, request: performance.now() }); setNav('git'); }} />
-          <GitPage workspaceFiles={workspaceFiles} state={state} act={act} active={nav === 'git'} target={gitTarget} />
+          <TerminalPage manageSsh={() => setPanel({ type: 'settings', tab: 'ssh' })} workspaceFiles={workspaceFiles} state={state} act={act} active={nav === 'terminals'} target={desktopTarget} openChat={openChat} />
           <ConnectionsPage
             state={state}
             act={act}
@@ -978,7 +996,7 @@ export function App() {
                       {(!agent.model || !state.provider.hasKey) && (
                         <p className="notice">
                           这是联系人草稿。
-                          <button className="text-button" onClick={() => setPanel({ type: 'settings' })}>
+                          <button className="text-button" onClick={() => setPanel({ type: 'settings', tab: 'provider' })}>
                             配置模型供应商
                           </button>
                           后即可开始工作。
@@ -1001,7 +1019,6 @@ export function App() {
                     remove={requestTaskDeletion} />
                 ) : c ? (
                   <Chat
-                    openGit={(id, branch) => { setGitTarget({ id, branch, request: performance.now() }); setNav('git'); }}
                     drafts={drafts}
                     key={c.id}
                     state={state}
@@ -1053,7 +1070,7 @@ export function App() {
                     ? '移除群成员'
                     : '新增群成员'
                   : '发起群聊',
-              settings: '设置',
+              settings: t('settings.title'),
               memory: '长期记忆',
               task: '任务与执行过程',
               desktopTask: '桌面端委派详情',
@@ -1095,6 +1112,7 @@ export function App() {
               state={state}
               act={act}
               initial={panel.tab}
+              rev={panel.rev}
               autoOpenPair={panel.autoOpenPair}
               onClose={() => {
                 if (!importing && !deletingTask) setPanel(undefined);
@@ -1223,6 +1241,27 @@ export function App() {
         />
       )}
       {state && <UpdateNotice update={state.update} currentVersion={state.appVersion} act={act} />}
+      {state?.settings.onboarded && (
+        <InAppNotificationStack
+          onOpenChat={(chatId) => {
+            setPanel(undefined);
+            openChat(chatId);
+          }}
+          onOpenTerminal={(terminalId) => {
+            setPanel(undefined);
+            setDesktopTarget({ id: terminalId });
+            setNav('terminals');
+          }}
+        />
+      )}
+      {state?.settings.onboarded && (
+        <LearningCelebrationToast
+          onOpenChecklist={(taskCode) => {
+            void selectLearningTask(taskCode).then(() => refresh());
+            setPanel({ type: 'settings', tab: 'learning', rev: Date.now() });
+          }}
+        />
+      )}
       {remoteDirectoryOpen && (
         <Modal title="选择远程工作目录" onClose={() => closeRemoteDirectory(null)}>
           <div className="remote-directory-picker">
@@ -1252,7 +1291,7 @@ export function App() {
           </div>
         </Modal>
       )}
-    </>
+    </I18nProvider>
   );
 }
 
@@ -1260,7 +1299,6 @@ function Chat({
   targetId,
   locate,
   finishLocate,
-  openGit,
   drafts,
   state,
   conversation: c,
@@ -1276,7 +1314,6 @@ function Chat({
   state: Snapshot;
   conversation: Conversation;
   drafts: Map<string, ChatDraftEntry>;
-  openGit: (id: string, branch?: string) => void;
   act: Act;
   open: (panel: Panel) => void;
   showAgentCard: OpenAgentCard;
@@ -1622,7 +1659,7 @@ function Chat({
           }}
         >
           {!state.provider.hasKey && (
-            <button className="config-banner" onClick={() => open({ type: 'settings' })}>
+            <button className="config-banner" onClick={() => open({ type: 'settings', tab: 'provider' })}>
               先配置模型供应商，让伙伴开始工作 <ChevronRight size={16} />
             </button>
           )}
@@ -2008,11 +2045,11 @@ function Chat({
             onSave={(composerHeight) => void act('layout.save', { composerHeight })}
           />
           <ChatComposer key={pluginKey} pluginKey={pluginKey} draftEntry={draftEntry} conversation={c} input={input} contacts={contacts}
-            provider={state.provider} openGit={openGit}
+            provider={state.provider}
             height={composerHeight} hasKey={state.provider.hasKey} running={runs.length > 0}
             interactions={state.interactions} act={act} importingFiles={importingFiles} draggingFiles={draggingFiles}
             attachmentError={attachmentError} importFiles={importFiles} pasteClipboard={pasteClipboard}
-            pickFiles={pickFiles} onSent={history.scrollBottom} openSettings={() => open({ type: 'settings' })}
+            pickFiles={pickFiles} onSent={history.scrollBottom} openSettings={() => open({ type: 'settings', tab: 'provider' })}
             editorReset={editorReset} />
         </div>
         <aside

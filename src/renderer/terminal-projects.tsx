@@ -12,7 +12,10 @@ import {
   FolderOpen,
   GitFork,
   History,
+  Info,
+  KeyRound,
   Laptop,
+  Settings2,
   PanelsTopLeft,
   Pin,
   Pencil,
@@ -37,6 +40,8 @@ import { listDrag } from './list-drag';
 import { IconButton, Modal, type Act } from './ui';
 import { engineIds, workEngines, type WorkEngine } from '../shared/work-engines';
 import { AcpTag, EngineMark } from './codex-mark';
+import { sshAddress, type SshServer } from '../shared/ssh';
+import { PowerShellMark, SessionMark, SshAvatarIcon, SshMark } from './ssh-ui';
 import { SessionModeIllustration } from './session-mode-preview';
 import { WorktreeTag } from './worktree-tag';
 import { sessionCheckboxes } from './session-archive';
@@ -457,7 +462,7 @@ export function ProjectList({
                 {expanded &&
                   entries.map((session, sessionIndex) => {
                     const content = <>
-                      <EngineMark engine={session.engine} />
+                      <SessionMark record={session} size={18} />
                       <strong>{session.name}</strong>
                       {session.pinned && <Pin size={11} aria-label="已置顶" />}
                       <WorktreeTag workspace={session.workspace} />
@@ -605,6 +610,10 @@ export function ProjectForm({
 }
 
 export function ModePicker({
+  servers,
+  manageSsh,
+  error,
+  launchTarget,
   project,
   choose,
   close,
@@ -614,6 +623,10 @@ export function ModePicker({
   worktreeActive,
   worktreeName,
 }: {
+  servers: SshServer[];
+  manageSsh: () => void;
+  error: string;
+  launchTarget: (target: NonNullable<TerminalRecord['target']>, mode: WorkMode, engine: WorkEngine) => void;
   project: TerminalProject;
   choose: (choice: SessionChoice, engine: WorkEngine) => void;
   close: () => void;
@@ -624,16 +637,33 @@ export function ModePicker({
   worktreeName?: string;
 }) {
   const launchLabelId = useId();
-  const [selected, setSelected] = useState<{ group: SessionGroupId; engine: WorkEngine }>({
+  const [selected, setSelected] = useState<{
+    group: SessionGroupId;
+    engine: WorkEngine;
+    shell?: 'ssh' | 'powershell';
+  }>({
     group: 'local',
     engine: 'codex',
   });
   const [localLaunch, setLocalLaunch] = useState<LocalLaunchMode>('acp');
+  const [serverId, setServerId] = useState(servers.length === 1 ? servers[0].id : '');
+  const [sshMode, setSshMode] = useState<WorkMode>('terminal');
+  const [sshEngine, setSshEngine] = useState<WorkEngine>('codex');
+  const server = servers.find((item) => item.id === serverId);
+  const ssh = selected.shell === 'ssh';
+  const powershell = selected.shell === 'powershell';
   const activeChoice: SessionChoice = selected.group === 'remote' ? 'remote' : localLaunch;
   const activeDetail = sessionModeDetails[activeChoice];
   const ActiveIcon = activeDetail.icon;
-  const activeLaunchOption = localLaunchOptions.find((option) => option.choice === localLaunch) ?? localLaunchOptions[0];
-  const canLaunch = !busy && (activeChoice === 'resume' || canCreate);
+  const activeLaunchOption =
+    localLaunchOptions.find((option) => option.choice === localLaunch) ?? localLaunchOptions[0];
+  const canLaunch = !busy && (ssh ? !!server : canCreate || (!powershell && activeChoice === 'resume'));
+  function launch() {
+    if (!canLaunch) return;
+    if (powershell) return launchTarget({ kind: 'powershell' }, 'terminal', 'codex');
+    if (ssh) return launchTarget({ kind: 'ssh', serverId }, sshMode, sshEngine);
+    choose(activeChoice, selected.engine);
+  }
 
   return (
     <Modal title={'新增会话 · ' + project.name} className="session-picker-modal" onClose={close}>
@@ -655,7 +685,7 @@ export function ModePicker({
                 </div>
                 <div className="session-picker-nav-items">
                   {group.engines.map((engine) => {
-                    const isSelected = active && selected.engine === engine;
+                    const isSelected = active && !selected.shell && selected.engine === engine;
                     return (
                       <button
                         key={engine}
@@ -676,83 +706,295 @@ export function ModePicker({
                       </button>
                     );
                   })}
+                  <button
+                    type="button"
+                    disabled={busy}
+                    aria-pressed={active && !!selected.shell}
+                    className={'session-picker-nav-item' + (active && selected.shell ? ' active' : '')}
+                    onClick={() =>
+                      setSelected({
+                        group: group.id,
+                        engine: 'codex',
+                        shell: group.id === 'local' ? 'powershell' : 'ssh',
+                      })
+                    }
+                    onDoubleClick={() => {
+                      if (group.id === 'local' && canCreate && !busy)
+                        launchTarget({ kind: 'powershell' }, 'terminal', 'codex');
+                    }}
+                  >
+                    {group.id === 'local' ? <PowerShellMark size={16} /> : <SshMark size={16} />}
+                    <span className="session-picker-engine-name">
+                      {group.id === 'local' ? 'PowerShell' : 'SSH 服务器'}
+                    </span>
+                    <Check className="session-picker-nav-check" size={13} aria-hidden="true" />
+                  </button>
                 </div>
               </section>
             );
           })}
           <div className="session-picker-sidebar-note">
             <ArrowLeftRight size={12} aria-hidden="true" />
-            <span>本地模式支持桌面端、终端与旧会话恢复，创建后可随时在桌面端与终端间互转。</span>
+            <span>本地 AI 工具可在桌面端与终端间互转。PowerShell 和远程会话使用固定模式。</span>
           </div>
         </div>
         <aside className="session-picker-preview" aria-live="polite">
           <div className="session-picker-preview-content">
-            {selected.group === 'local' && (
-              <div className="session-launch-picker">
-                <div className="session-launch-head">
-                  <span id={launchLabelId} className="session-launch-label">启动方式</span>
-                  <small className="session-launch-hint">优先推荐桌面端，可随时与终端互转</small>
+            {ssh ? (
+              <>
+                <div className="ssh-picker-head">
+                  <div className="ssh-picker-head-left">
+                    <span className="session-picker-icon" aria-hidden="true">
+                      <SshMark size={16} />
+                    </span>
+                    <div className="session-picker-title-row">
+                      <h3>SSH 服务器</h3>
+                      <span className="session-picker-badge neutral">私钥直连 · 远程执行</span>
+                    </div>
+                  </div>
+                  {servers.length > 0 && (
+                    <button
+                      type="button"
+                      className="settings-subtle-btn ssh-picker-manage-btn"
+                      disabled={busy}
+                      onClick={manageSsh}
+                    >
+                      <Settings2 size={13} aria-hidden="true" />
+                      管理主机
+                    </button>
+                  )}
                 </div>
-                <div className="session-launch-options" role="group" aria-labelledby={launchLabelId}>
-                  {localLaunchOptions.map((option) => {
-                    const OptionIcon = option.icon;
-                    const isSelected = localLaunch === option.choice;
-                    return (
-                      <button
-                        key={option.choice}
-                        type="button"
-                        disabled={busy}
-                        aria-pressed={isSelected}
-                        className={
-                          'session-launch-card' +
-                          (isSelected ? ' active' : '') +
-                          (option.recommended ? ' is-recommended' : '')
-                        }
-                        onClick={() => setLocalLaunch(option.choice)}
-                        onDoubleClick={() => {
-                          if (!busy && (option.choice === 'resume' || canCreate)) choose(option.choice, selected.engine);
-                        }}
-                      >
-                        <span className="session-launch-card-top">
-                          <OptionIcon size={14} aria-hidden="true" />
-                          <strong>{option.label}</strong>
-                          {option.recommended && <span className="session-launch-recommend">推荐</span>}
-                        </span>
-                        <span className="session-launch-card-caption">{option.caption}</span>
-                      </button>
-                    );
-                  })}
+                {servers.length ? (
+                  <>
+                    <div className="ssh-picker-block">
+                      <div className="session-launch-head">
+                        <span className="session-launch-label">启动方式</span>
+                        <small className="session-launch-hint">仅使用本机私钥，不会同步本地项目文件</small>
+                      </div>
+                      <div className="ssh-mode-grid" role="group" aria-label="SSH 启动方式">
+                        <button
+                          type="button"
+                          className="ssh-mode-card"
+                          aria-label="终端"
+                          disabled={busy}
+                          aria-pressed={sshMode === 'terminal'}
+                          onClick={() => setSshMode('terminal')}
+                        >
+                          <span className="ssh-mode-card-top">
+                            <span className="ssh-mode-card-icon" aria-hidden="true">
+                              <SquareTerminal size={14} />
+                            </span>
+                            <strong>终端</strong>
+                            <Check size={14} className="ssh-mode-card-check" aria-hidden="true" />
+                          </span>
+                          <span className="ssh-mode-card-caption">直连远程交互式 Shell 命令行</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="ssh-mode-card"
+                          aria-label="桌面端"
+                          disabled={busy}
+                          aria-pressed={sshMode === 'acp'}
+                          onClick={() => setSshMode('acp')}
+                        >
+                          <span className="ssh-mode-card-top">
+                            <span className="ssh-mode-card-icon" aria-hidden="true">
+                              <PanelsTopLeft size={14} />
+                            </span>
+                            <strong>桌面端</strong>
+                            <AcpTag />
+                            <Check size={14} className="ssh-mode-card-check" aria-hidden="true" />
+                          </span>
+                          <span className="ssh-mode-card-caption">通过远程 AI 工具进行结构化对话</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {sshMode === 'acp' && (
+                      <div className="ssh-engine-box">
+                        <div className="session-launch-head">
+                          <span className="session-launch-label">远程 AI 工具</span>
+                          <small className="session-launch-hint">在目标服务器上运行</small>
+                        </div>
+                        <div className="ssh-engine-grid" role="group" aria-label="远程 AI 工具">
+                          {engineIds.map((engine) => (
+                            <button
+                              key={engine}
+                              type="button"
+                              className="ssh-engine-chip"
+                              disabled={busy}
+                              aria-pressed={sshEngine === engine}
+                              onClick={() => setSshEngine(engine)}
+                            >
+                              <EngineMark engine={engine} size={15} />
+                              <span>{engineChoiceLabel(engine)}</span>
+                            </button>
+                          ))}
+                        </div>
+                        <p className="ssh-engine-note">
+                          <Info size={13} aria-hidden="true" />
+                          <span>
+                            请确保远程主机已安装并登录 {workEngines[sshEngine].name}，且可执行{' '}
+                            <code>{workEngines[sshEngine].adapter}</code>。不挂载本地工具。
+                          </span>
+                        </p>
+                      </div>
+                    )}
+
+                    <div className="ssh-picker-block">
+                      <div className="session-launch-head">
+                        <span className="session-launch-label">选择目标主机</span>
+                        <small className="session-launch-hint">{servers.length} 台可用 · 双击直接启动</small>
+                      </div>
+                      <div className="ssh-hosts" role="group" aria-label="选择 SSH 主机">
+                        {servers.map((item) => {
+                          const isSelected = serverId === item.id;
+                          return (
+                            <button
+                              type="button"
+                              className="ssh-host-card"
+                              key={item.id}
+                              disabled={busy}
+                              aria-pressed={isSelected}
+                              onClick={() => setServerId(item.id)}
+                              onDoubleClick={() => {
+                                if (!busy) launchTarget({ kind: 'ssh', serverId: item.id }, sshMode, sshEngine);
+                              }}
+                            >
+                              <SshAvatarIcon avatar={item.avatar} size={34} />
+                              <span className="ssh-info">
+                                <strong>{item.name}</strong>
+                                <span className="ssh-meta-line">
+                                  <span className="ssh-addr-mono">{sshAddress(item)}</span>
+                                  <span className="ssh-meta-chip">
+                                    <KeyRound size={10} aria-hidden="true" />
+                                    {item.identity}
+                                  </span>
+                                </span>
+                              </span>
+                              <span className="ssh-host-check" aria-hidden="true">
+                                <Check size={12} />
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div className="ssh-empty">
+                    <div className="ssh-empty-icon">
+                      <SshMark size={28} />
+                    </div>
+                    <strong>尚未配置 SSH 服务器</strong>
+                    <p className="session-picker-desc">请先前往「设置 → SSH 管理」添加主机。</p>
+                    <button type="button" className="settings-subtle-btn" onClick={manageSsh}>
+                      前往 SSH 管理
+                    </button>
+                  </div>
+                )}
+              </>
+            ) : powershell ? (
+              <>
+                <div className="session-picker-stage">
+                  <PowerShellMark size={84} />
                 </div>
-              </div>
+                <div className="session-picker-preview-head">
+                  <h3>PowerShell</h3>
+                  <span className="session-picker-badge neutral">本地终端</span>
+                </div>
+                <p className="session-picker-desc">
+                  在所选工作目录打开交互式 PowerShell，无需安装 AI 工具。非 Windows 主机需要安装 pwsh。
+                </p>
+              </>
+            ) : (
+              <>
+                {selected.group === 'local' && (
+                  <div className="session-launch-picker">
+                    <div className="session-launch-head">
+                      <span id={launchLabelId} className="session-launch-label">
+                        启动方式
+                      </span>
+                      <small className="session-launch-hint">优先推荐桌面端，可随时与终端互转</small>
+                    </div>
+                    <div className="session-launch-options" role="group" aria-labelledby={launchLabelId}>
+                      {localLaunchOptions.map((option) => {
+                        const OptionIcon = option.icon;
+                        const isSelected = localLaunch === option.choice;
+                        return (
+                          <button
+                            key={option.choice}
+                            type="button"
+                            disabled={busy}
+                            aria-pressed={isSelected}
+                            className={
+                              'session-launch-card' +
+                              (isSelected ? ' active' : '') +
+                              (option.recommended ? ' is-recommended' : '')
+                            }
+                            onClick={() => setLocalLaunch(option.choice)}
+                            onDoubleClick={() => {
+                              if (!busy && (option.choice === 'resume' || canCreate))
+                                choose(option.choice, selected.engine);
+                            }}
+                          >
+                            <span className="session-launch-card-top">
+                              <OptionIcon size={14} aria-hidden="true" />
+                              <strong>{option.label}</strong>
+                              {option.recommended && <span className="session-launch-recommend">推荐</span>}
+                            </span>
+                            <span className="session-launch-card-caption">{option.caption}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+                <div className="session-picker-stage">
+                  <SessionModeIllustration choice={activeChoice} engine={selected.engine} />
+                </div>
+                <div className="session-picker-preview-head">
+                  <span className="session-picker-icon" aria-hidden="true">
+                    <ActiveIcon size={16} />
+                  </span>
+                  <div className="session-picker-title-row">
+                    <h3>{activeDetail.title}</h3>
+                    {activeChoice === 'remote' && <AcpTag remote />}
+                    <span className={'session-picker-badge ' + activeDetail.tone}>
+                      {activeDetail.tone === 'switchable' && <ArrowLeftRight size={11} aria-hidden="true" />}
+                      {activeDetail.badge}
+                    </span>
+                  </div>
+                </div>
+                <p className="session-picker-desc">{activeDetail.description}</p>
+                <dl className="session-picker-facts">
+                  {activeDetail.facts.map(([label, value]) => (
+                    <div key={label} className="session-picker-fact">
+                      <dt>{label}</dt>
+                      <dd>{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </>
             )}
-            <div className="session-picker-stage">
-              <SessionModeIllustration choice={activeChoice} engine={selected.engine} />
-            </div>
-            <div className="session-picker-preview-head">
-              <span className="session-picker-icon" aria-hidden="true">
-                <ActiveIcon size={16} />
-              </span>
-              <div className="session-picker-title-row">
-                <h3>{activeDetail.title}</h3>
-                {activeChoice === 'remote' && <AcpTag remote />}
-                <span className={'session-picker-badge ' + activeDetail.tone}>
-                  {activeDetail.tone === 'switchable' && <ArrowLeftRight size={11} aria-hidden="true" />}
-                  {activeDetail.badge}
-                </span>
-              </div>
-            </div>
-            <p className="session-picker-desc">{activeDetail.description}</p>
-            <dl className="session-picker-facts">
-              {activeDetail.facts.map(([label, value]) => (
-                <div key={label} className="session-picker-fact">
-                  <dt>{label}</dt>
-                  <dd>{value}</dd>
-                </div>
-              ))}
-            </dl>
           </div>
           <div className="session-picker-footer">
-            {activeChoice === 'resume' ? (
+            {ssh ? (
+              <div className="ssh-directory">
+                {server && (
+                  <div className="ssh-directory-row">
+                    <Folder size={13} aria-hidden="true" />
+                    <span>远程目录</span>
+                    <code title={server.directory || '~'}>{server.directory || '用户主目录 (~)'}</code>
+                  </div>
+                )}
+                {error && (
+                  <p className="ssh-error" role="alert">
+                    {error}
+                  </p>
+                )}
+              </div>
+            ) : !powershell && activeChoice === 'resume' ? (
               <div className="session-directory is-resume">
                 <div className="session-directory-head">
                   <div className="session-directory-title">
@@ -769,19 +1011,35 @@ export function ModePicker({
                   <span>{project.workspace}</span>
                 </div>
               </div>
-            ) : workspace}
+            ) : (
+              workspace
+            )}
             <div className="session-picker-action-bar">
               <div className="session-picker-selection">
-                <EngineMark engine={selected.engine} size={15} />
-                <span className="session-picker-selection-text">
-                  {selected.group === 'remote'
-                    ? '远程模式 · ' + engineChoiceLabel(selected.engine)
-                    : engineChoiceLabel(selected.engine) + ' · ' + activeLaunchOption.label}
-                </span>
-                {(activeChoice === 'acp' || activeChoice === 'remote') && (
-                  <AcpTag remote={activeChoice === 'remote'} />
+                {ssh ? (
+                  <SshMark size={15} />
+                ) : powershell ? (
+                  <PowerShellMark size={15} />
+                ) : (
+                  <EngineMark engine={selected.engine} size={15} />
                 )}
-                {worktreeActive && activeChoice !== 'resume' && (
+                <span className="session-picker-selection-text">
+                  {ssh
+                    ? 'SSH · ' +
+                      (server?.name ?? '请选择主机') +
+                      ' · ' +
+                      (sshMode === 'acp' ? engineChoiceLabel(sshEngine) : '终端')
+                    : powershell
+                      ? 'PowerShell'
+                      : selected.group === 'remote'
+                        ? '远程模式 · ' + engineChoiceLabel(selected.engine)
+                        : engineChoiceLabel(selected.engine) + ' · ' + activeLaunchOption.label}
+                </span>
+                {((!selected.shell && (activeChoice === 'acp' || activeChoice === 'remote')) ||
+                  (ssh && sshMode === 'acp')) && (
+                  <AcpTag remote={!selected.shell && activeChoice === 'remote'} />
+                )}
+                {worktreeActive && !ssh && (powershell || activeChoice !== 'resume') && (
                   <span className="session-picker-wt-chip" title={worktreeName}>
                     <GitFork size={11} aria-hidden="true" />
                     <span>Worktree{worktreeName ? ' · ' + worktreeName : ''}</span>
@@ -792,12 +1050,7 @@ export function ModePicker({
                 <button type="button" disabled={busy} onClick={close}>
                   取消
                 </button>
-                <button
-                  type="button"
-                  className="primary"
-                  disabled={!canLaunch}
-                  onClick={() => choose(activeChoice, selected.engine)}
-                >
+                <button type="button" className="primary" disabled={!canLaunch} onClick={launch}>
                   <Play size={13} aria-hidden="true" />
                   {busy ? '启动中…' : '启动'}
                 </button>

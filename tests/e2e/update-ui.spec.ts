@@ -56,6 +56,7 @@ test.beforeEach(async () => {
     connections: { records: [], activities: [] },
   };
   initial.settings.onboarded = true;
+  initial.settings.learning = { accepted: true };
   await page.addInitScript(
     ({ initial, release }) => {
       let state = initial;
@@ -77,8 +78,15 @@ test.beforeEach(async () => {
         },
         onWindowActive: () => () => {},
         onTerminal: () => () => {},
+        onHostStatus: () => () => {},
+        onWorkUpdate: () => () => {},
         async call(method: string, input?: unknown) {
           if (method === 'snapshot') return structuredClone(state);
+          if (method === 'host.get')
+            return {
+              context: { mode: 'local', activeHostId: 'local', hostName: '本机 YiSpace', status: 'local' },
+              remotes: [],
+            };
           if (method === 'window.active') return true;
           if (method === 'update.source') {
             state.update = { status: 'idle', source: input as 'default' | 'github' };
@@ -178,7 +186,7 @@ test('shows download progress, continues in the background and offers installati
   const settings = page.getByRole('dialog', { name: '设置', exact: true });
   await expect(settings.getByRole('button', { name: '安装并重启', exact: true })).toBeVisible();
   await expect(settings.getByRole('textbox')).toHaveCount(0);
-  await expect(settings).not.toContainText('github.com');
+  await expect(settings.locator('.update-panel')).not.toContainText('github.com');
   await expect(settings).not.toContainText('更新源');
   await settings.getByRole('button', { name: '安装并重启', exact: true }).click();
   await expect(settings.getByText('正在安装，即将重启…', { exact: true })).toBeVisible();
@@ -210,9 +218,10 @@ test('switches fixed download routes, remembers the choice and exposes feedback'
   await update(release);
   await page.getByRole('button', { name: '暂不更新', exact: true }).click();
   await page.getByRole('button', { name: '设置菜单', exact: true }).click();
+  await expect(page.getByRole('button', { name: '问题与反馈', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: '关于与更新', exact: true }).click();
   const settings = page.getByRole('dialog', { name: '设置', exact: true });
-  await expect(settings.getByRole('heading', { name: '下载与更新' })).toBeVisible();
+  await expect(settings.getByRole('heading', { name: '关于与更新' })).toBeVisible();
   await expect(settings.getByRole('radio', { name: '默认线路（推荐）' })).toBeChecked();
   await expect(settings).not.toContainText('cnb');
   await settings.getByRole('radio', { name: 'GitHub 备用' }).check();
@@ -228,14 +237,13 @@ test('switches fixed download routes, remembers the choice and exposes feedback'
   expect(
     await page.evaluate(async () => (await (window as any).yispace.call('snapshot')).settings.updateSource),
   ).toBe('github');
-  await settings.getByRole('button', { name: '下载与更新', exact: true }).click();
+  await settings.getByRole('button', { name: '关于与更新', exact: true }).click();
   await settings.getByRole('radio', { name: '默认线路（推荐）' }).check();
-  await expect(settings).not.toContainText('github.com');
+  await expect(settings.locator('.update-panel')).not.toContainText('github.com');
   await mkdir('.local/update-ui', { recursive: true });
   await settings.screenshot({ path: '.local/update-ui/sources-default.png', animations: 'disabled' });
   await update({ status: 'downloading' });
   await expect(settings.getByRole('radio', { name: 'GitHub 备用' })).toBeDisabled();
-  await settings.getByRole('button', { name: '问题与反馈', exact: true }).click();
   await settings.getByRole('button', { name: '查看反馈与回复' }).click();
   expect(await page.evaluate(() => (window as any).lastExternal)).toMatchObject({
     method: 'link.open',

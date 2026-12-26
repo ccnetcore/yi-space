@@ -36,6 +36,7 @@ import type {
 } from '../shared/workbench';
 import { ConfirmAction, Empty, IconButton, Modal, type Act } from './ui';
 import { EnvironmentGuide } from './tool-environment';
+import { consumeWorktreeMatch, observeToolEnvironment, trackLearning } from './learning-tracker';
 import { Splitter, useWorkbenchPanels } from './chat-widgets';
 import {
   ProjectList,
@@ -72,7 +73,6 @@ function Tree({
   configurationSaved,
   state,
   openChat,
-  openGit,
   open,
   resume,
   activeTaskCount = 0,
@@ -87,7 +87,6 @@ function Tree({
   configurationSaved: () => void;
   state: Snapshot;
   openChat: (id: string) => void;
-  openGit: (id: string, branch?: string) => void;
   open: (t: TerminalRecord) => void;
   resume: (id: string) => Promise<void>;
   activeTaskCount?: number;
@@ -169,7 +168,8 @@ function Tree({
               ['config', '配置文件', Settings2],
               ['tasks', '任务', ListTodo],
             ] as const
-          ).filter(([key]) => (key !== 'config' || terminal.engine === 'codex') && (key !== 'tasks' || terminal.mode === 'acp')).map(([key, label, Icon]) => (
+          ).filter(([key]) => terminal.target ? key === 'files' || key === 'git'
+            : (key !== 'config' || terminal.engine === 'codex') && (key !== 'tasks' || terminal.mode === 'acp')).map(([key, label, Icon]) => (
             <button
               key={key}
               role="tab"
@@ -210,7 +210,6 @@ function Tree({
           fileChanged={fileChanged}
           revision={revision + saveRevision}
           inspect={inspect}
-          openGit={openGit}
         />
       ) : tab === 'sessions' ? (
         <WorkspaceSessions
@@ -842,9 +841,10 @@ export interface WorkspaceFiles {
   deleted: (path: string) => void;
 }
 
-export function TerminalPage({ state, act, active, target, openChat, openGit, workspaceFiles }: {
+export function TerminalPage({ state, act, active, target, openChat, workspaceFiles, manageSsh }: {
+  manageSsh: () => void;
   workspaceFiles: Ref<WorkspaceFiles>;
-  state: Snapshot; act: Act; active: boolean; target?: { id: string }; openChat: (id: string) => void; openGit: (id: string, branch?: string) => void;
+  state: Snapshot; act: Act; active: boolean; target?: { id: string }; openChat: (id: string) => void;
 }) {
   const [revealCount, setRevealCount] = useState(0);
   const [sessionMenu, setSessionMenu] = useState<SessionMenuTarget>();
@@ -905,7 +905,8 @@ export function TerminalPage({ state, act, active, target, openChat, openGit, wo
   const record = activeTerminals.find((t) => t.id === selected);
   const panelRecord =
     (activeDocument && activeTerminals.find((t) => t.id === activeDocument.owner)) || record;
-  const { workbench, list, files: tree } = useWorkbenchPanels(state.settings, act, 'terminal', !!panelRecord && visited);
+  const showLocalTree = !!panelRecord && panelRecord.target?.kind !== 'ssh' && visited;
+  const { workbench, list, files: tree } = useWorkbenchPanels(state.settings, act, 'terminal', showLocalTree);
   function inspect(request: WorkDocumentRequest, owner = panelRecord?.id) {
     if (!owner) return;
     const key = JSON.stringify([
@@ -1027,6 +1028,21 @@ export function TerminalPage({ state, act, active, target, openChat, openGit, wo
       const record = await window.yispace.call<TerminalRecord>('terminal.session.create', {
         projectId: project.id, engine, mode, ...options,
       });
+      if (options.target?.kind === 'ssh') {
+        trackLearning(
+          'ssh_terminal_connect',
+          state.settings.sshServers?.length ? ['ssh_server_create'] : undefined,
+        );
+      } else if (options.remote) {
+        trackLearning('agy_remote_create');
+      } else {
+        if (engine === 'codex' && mode === 'acp') {
+          trackLearning('codex_desktop_create', ['project_create']);
+        }
+        if (engine === 'codex' && consumeWorktreeMatch(options.workspace)) {
+          trackLearning('worktree_codex_create', ['git_installed']);
+        }
+      }
       if (!options.sessionId && mode === 'terminal') setNewSessionId(record.id);
       setFocusedProject(project.id);
       setDocumentKey('');
@@ -1061,6 +1077,9 @@ export function TerminalPage({ state, act, active, target, openChat, openGit, wo
       if (mode !== (record.mode ?? 'terminal')) setTransition({ id: record.id, to: mode });
       try {
         const result = await window.yispace.call<TerminalRecord>('terminal.switch', { id: record.id, mode });
+        if (mode === 'acp' && record.engine === 'codex' && !record.remoteEndpoint) {
+          trackLearning('codex_desktop_create', ['project_create']);
+        }
         if ((result.mode ?? 'terminal') !== mode || mode === (record.mode ?? 'terminal'))
           setTransition(undefined);
         setError('');
@@ -1118,7 +1137,10 @@ export function TerminalPage({ state, act, active, target, openChat, openGit, wo
   const refresh = () =>
     void window.yispace
       .call<ToolEnvironment>('tools.inspect', true)
-      .then(setEnvironment)
+      .then((env) => {
+        setEnvironment(env);
+        observeToolEnvironment(env);
+      })
       .catch((e) => setError(e.message));
   useEffect(() => {
     if (active) {
@@ -1242,7 +1264,7 @@ export function TerminalPage({ state, act, active, target, openChat, openGit, wo
               positions.current.set(record.id, position);
               const visible = active && shown;
               if (!visible) delete position.terminal;
-              const canStart = !!(environment && (environment.windows ? environment.powershell : environment.posixShell) && environment[workEngines[record.engine].cliPath]);
+              const canStart = !!record.target || !!(environment && (environment.windows ? environment.powershell : environment.posixShell) && environment[workEngines[record.engine].cliPath]);
               const process = state.terminalProcesses.find(t => t.id === record.id);
               return (
                 <div className="work-session-view">
@@ -1287,7 +1309,7 @@ export function TerminalPage({ state, act, active, target, openChat, openGit, wo
               );
             }}
           />
-          {panelRecord && visited && <>
+          {showLocalTree && panelRecord && <>
               <Splitter {...tree.splitter} reverse label="调整工作区文件宽度" />
               <Tree
                 inspect={inspect}
@@ -1297,7 +1319,6 @@ export function TerminalPage({ state, act, active, target, openChat, openGit, wo
                 key={panelRecord.id}
                 state={state}
                 openChat={openChat}
-                openGit={openGit}
                 open={openTab}
                 resume={async (id) => {
                   if (project) await createSession(project, 'terminal', 'codex', { sessionId: id, workspace: panelRecord.workspace })
@@ -1320,7 +1341,9 @@ export function TerminalPage({ state, act, active, target, openChat, openGit, wo
         {!activeDocument && record && (
           <footer className="session-actions">
             <div className="session-modes" role="group" aria-label="会话模式">
-              {record.remoteEndpoint ? <small>ACP api</small> : workEngines[record.engine].switchModes ? (['terminal', 'acp'] as const).map((mode) => (
+              {record.target ? <small>{record.target.kind === 'powershell' ? 'PowerShell' : record.mode === 'acp'
+                ? 'SSH · ' + workEngines[record.engine].name + ' 桌面端' : 'SSH 终端'}</small>
+                : record.remoteEndpoint ? <small>ACP api</small> : workEngines[record.engine].switchModes ? (['terminal', 'acp'] as const).map((mode) => (
                 <button
                   key={mode}
                   disabled={checking}
@@ -1442,6 +1465,7 @@ export function TerminalPage({ state, act, active, target, openChat, openGit, wo
       )}
       {picker && (
         <SessionCreator key={picker.id} project={picker} provider={state.provider}
+          servers={state.settings.sshServers ?? []} manageSsh={() => { setPicker(undefined); manageSsh(); }}
           create={(mode, engine, options) => createSession(picker, mode, engine, options)}
           close={() => setPicker(undefined)}
           resume={engine => {

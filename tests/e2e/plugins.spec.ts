@@ -35,7 +35,7 @@ test('manages native skills and MCP only in the chosen project and engine',async
   writeFileSync(join(source,'SKILL.md'),'---\nname: demo-skill\n---\ndemo');
   const store=new Store(root);
   store.mutate(state=>{
-    state.settings.onboarded=true;
+    state.settings.onboarded=true;state.settings.learning={accepted:true};
     state.terminalProjects.push({id:'demo',name:'Demo',workspace});
   });
   store.close();
@@ -97,6 +97,7 @@ test('hides legacy custom skills, aligns search inputs and keeps dollar selectio
   const store = new Store(root);
   store.mutate((s) => {
     s.settings.onboarded = true;
+    s.settings.learning = { accepted: true };
     for (const id of ['one', 'two'])
       s.conversations.push({
         id,
@@ -164,6 +165,8 @@ test('hides legacy custom skills, aligns search inputs and keeps dollar selectio
     await page.getByRole('button', { name: '导入技能', exact: true }).click();
     await expect(page.getByRole('article', { name: '导入的技能' })).toBeVisible();
 
+    const pluginTabs = page.locator('.plugins-page > header .cap-tabs button');
+    await expect(pluginTabs.locator('svg')).toHaveCount(3);
     await page.getByRole('button', { name: 'MCP', exact: true }).click();
     await checkSearchAligned();
 
@@ -245,6 +248,7 @@ test('guides meeting installation, QQ protocol setup and official Tencent Docs t
   const store = new Store(root);
   store.mutate((s) => {
     s.settings.onboarded = true;
+    s.settings.learning = { accepted: true };
   });
   store.close();
   const bootstrap = join(root, 'bootstrap.cjs');

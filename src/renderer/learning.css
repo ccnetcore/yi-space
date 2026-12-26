@@ -1,0 +1,946 @@
+/* ---------- Learning Checklist (Settings Modal Master-Detail) & Fireworks Celebration ---------- */
+
+/* 1. Settings Modal Bottom-Left Entry */
+.settings-sidebar-footer {
+  margin-top: auto;
+  padding: 10px 12px 2px;
+  border-top: 1px solid var(--set-divider, var(--line));
+}
+
+.modal.settings-modal .settings-layout > aside button.learning-sidebar-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
+  background: color-mix(in srgb, var(--accent) 6%, var(--panel));
+  box-shadow: none;
+  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+
+.modal.settings-modal .settings-layout > aside button.learning-sidebar-btn:hover:not(.selected) {
+  background: color-mix(in srgb, var(--accent) 11%, var(--panel));
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+
+.modal.settings-modal .settings-layout > aside button.learning-sidebar-btn.selected {
+  background: color-mix(in srgb, var(--accent) 15%, var(--panel));
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.modal.settings-modal .settings-layout > aside button.learning-sidebar-btn.all-done {
+  border-color: color-mix(in srgb, #f59e0b 55%, var(--line));
+  background: linear-gradient(
+    135deg,
+    rgba(245, 158, 11, 0.13),
+    color-mix(in srgb, var(--success) 10%, var(--panel))
+  );
+}
+
+.learning-sidebar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+}
+
+.learning-sidebar-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.learning-sidebar-label svg {
+  color: #f59e0b !important;
+  opacity: 1 !important;
+}
+
+.learning-sidebar-count {
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--subtle);
+  color: var(--text);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.learning-sidebar-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+  overflow: hidden;
+}
+
+.learning-sidebar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), #f59e0b);
+  transition: width 0.3s ease;
+}
+
+/* 2. Settings Content Container for Learning Tab */
+.modal.settings-modal .settings-content.settings-content-learning {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 28px 34px 24px;
+}
+
+.learning-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Top Header & Full-Width Divider (Orca-inspired clean header) */
+.learning-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 18px;
+  padding-right: 26px;
+  border-bottom: 1px solid var(--set-divider, var(--line));
+  flex: none;
+}
+
+.learning-header-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.learning-header-titles h2 {
+  margin: 0;
+  font-size: 1.42rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--text);
+  line-height: 1.2;
+}
+
+.learning-header-titles p {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.learning-header-aside {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+
+.learning-overall-pill {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+}
+
+.learning-overall-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.76rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.learning-overall-label svg {
+  color: #f59e0b;
+}
+
+.learning-overall-label b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.learning-progress-bar {
+  width: 116px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--set-btn-bg, var(--subtle));
+  overflow: hidden;
+}
+
+.learning-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), #f59e0b, var(--success));
+  transition: width 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.learning-prize-unlock-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.22), rgba(16, 185, 129, 0.16));
+  color: #f59e0b;
+  font-size: 0.81rem;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+
+:root[data-theme='light'] .learning-prize-unlock-btn {
+  color: #b45309;
+}
+
+.learning-prize-unlock-btn:hover {
+  border-color: #f59e0b;
+  transform: translateY(-1px);
+}
+
+/* 3. Pre-Acceptance Challenge Gate View (Inside Settings Modal) */
+.learning-gate-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-top: 20px;
+  padding-right: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.learning-gate-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  align-self: flex-start;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: #f59e0b;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.28);
+  white-space: nowrap;
+}
+
+:root[data-theme='light'] .learning-gate-eyebrow {
+  color: #b45309;
+}
+
+.learning-manifesto {
+  margin: 0;
+  padding: 16px 18px;
+  border-radius: 11px;
+  background: var(--set-card, var(--subtle));
+  border: 1px solid var(--set-divider, var(--line));
+  border-left: 3.5px solid #f59e0b;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.learning-manifesto p {
+  margin: 0;
+  font-size: 0.89rem;
+  line-height: 1.7;
+  color: var(--text);
+}
+
+.learning-manifesto footer {
+  align-self: flex-end;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #f59e0b;
+}
+
+:root[data-theme='light'] .learning-manifesto footer {
+  color: #b45309;
+}
+
+.learning-home-tiers {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.learning-home-tier {
+  padding: 13px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--set-divider, var(--line));
+  background: var(--set-card, var(--subtle));
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.learning-home-tier-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.learning-home-tier-head strong {
+  font-size: 0.87rem;
+  color: var(--text);
+}
+
+.learning-home-tier-head span {
+  font-size: 0.73rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.learning-home-tier small {
+  font-size: 0.76rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.learning-home-prize-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px dashed rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.07);
+  font-size: 0.82rem;
+  color: var(--text);
+  line-height: 1.5;
+}
+
+.learning-home-prize-strip svg {
+  color: #f59e0b;
+  flex: none;
+}
+
+.learning-home-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: auto;
+  padding-top: 6px;
+}
+
+.learning-accept-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 22px !important;
+  font-weight: 600 !important;
+  white-space: nowrap;
+}
+
+.learning-defer-btn {
+  padding: 9px 16px !important;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* 4. Accepted State: Two-Column Master-Detail Layout (Reference Image Style) */
+.learning-split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 0;
+  padding-top: 18px;
+}
+
+/* Left Column: Grouped Sequential Task List (1..11) */
+.learning-master-list {
+  width: 234px;
+  flex: none;
+  overflow-y: auto;
+  padding-right: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.learning-master-list::-webkit-scrollbar,
+.learning-detail-pane::-webkit-scrollbar {
+  width: 5px;
+}
+
+.learning-master-list::-webkit-scrollbar-thumb,
+.learning-detail-pane::-webkit-scrollbar-thumb {
+  background: var(--set-btn-hover, var(--line));
+  border-radius: 999px;
+}
+
+.learning-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.learning-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px 6px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
+
+.learning-group-ratio {
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.learning-master-item {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.13s ease, color 0.13s ease;
+}
+
+.learning-master-item:hover:not(.is-selected) {
+  background: var(--set-btn-bg, var(--subtle));
+  color: var(--text);
+}
+
+.learning-master-item.is-selected {
+  background: var(--set-active-bg, rgba(255, 255, 255, 0.1));
+  color: var(--text);
+}
+
+.learning-item-index {
+  width: 21px;
+  height: 21px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  font-size: 0.72rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: var(--set-btn-bg, var(--subtle));
+  border: 1px solid var(--set-divider, var(--line));
+  color: var(--muted);
+  flex: none;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.learning-master-item.is-selected .learning-item-index:not(.done) {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--text) 32%, var(--line));
+}
+
+/* Solid crisp completed checkmark circle matching reference image */
+.learning-item-index.done {
+  background: var(--text);
+  border-color: var(--text);
+  color: var(--set-canvas, #0f0f0f);
+}
+
+.learning-item-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.85rem;
+  font-weight: 500;
+  line-height: 1.35;
+  color: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.learning-master-item.is-selected .learning-item-title,
+.learning-master-item:not(.is-done) .learning-item-title {
+  color: var(--text);
+}
+
+.learning-master-item.is-done:not(.is-selected) .learning-item-title {
+  color: var(--muted);
+}
+
+/* Right Column: Selected Task Details */
+.learning-detail-pane {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding-left: 28px;
+  padding-right: 4px;
+  border-left: 1px solid var(--set-divider, var(--line));
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.learning-detail-top {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.learning-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.learning-detail-title {
+  margin: 0;
+  font-size: 1.2rem;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+
+.learning-detail-done {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.learning-detail-done svg {
+  color: var(--success);
+}
+
+.learning-detail-progress {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 500;
+  background: var(--set-btn-bg, var(--subtle));
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.learning-detail-objective {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+.learning-detail-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.learning-detail-section-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.learning-detail-section-head h4 {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.learning-detail-section-head p {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.learning-detail-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.learning-detail-step {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 13px;
+  border-radius: 8px;
+  border: 1px solid var(--set-divider, var(--line));
+  background: var(--set-card, var(--panel));
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.learning-detail-step.done {
+  border-color: color-mix(in srgb, var(--success) 38%, var(--line));
+  background: color-mix(in srgb, var(--success) 6%, var(--set-card, var(--panel)));
+}
+
+.learning-detail-step-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.learning-detail-step-dot {
+  width: 19px;
+  height: 19px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  font-size: 0.71rem;
+  font-weight: 600;
+  background: var(--set-btn-bg, var(--subtle));
+  color: var(--muted);
+  flex: none;
+}
+
+.learning-detail-step.done .learning-detail-step-dot {
+  background: color-mix(in srgb, var(--success) 20%, transparent);
+  color: var(--success);
+}
+
+.learning-detail-step-label {
+  font-size: 0.84rem;
+  color: var(--text);
+  line-height: 1.4;
+}
+
+.learning-detail-step-tag {
+  font-size: 0.73rem;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.learning-detail-step.done .learning-detail-step-tag {
+  color: var(--success);
+  font-weight: 600;
+}
+
+.learning-detail-clue {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--set-divider, var(--line));
+  background: var(--set-card, var(--subtle));
+  font-size: 0.81rem;
+  color: var(--muted);
+  line-height: 1.58;
+}
+
+.learning-detail-clue svg {
+  color: var(--accent);
+  flex: none;
+  margin-top: 2px;
+}
+
+.learning-detail-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+.learning-dark-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 15px;
+  border-radius: 8px;
+  border: 1px solid var(--set-divider, var(--line));
+  background: var(--set-card-elevated, var(--panel));
+  color: var(--text);
+  font-size: 0.82rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.learning-dark-action-btn:hover {
+  background: var(--set-btn-hover, var(--subtle));
+  border-color: color-mix(in srgb, var(--text) 25%, var(--line));
+}
+
+/* Shared Non-Wrapping Status Pill */
+.learning-status-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 500;
+  line-height: 1.35;
+  background: var(--subtle);
+  color: var(--muted);
+  white-space: nowrap;
+  word-break: keep-all;
+  flex-shrink: 0;
+}
+
+.learning-status-tag.done {
+  background: color-mix(in srgb, var(--success) 16%, transparent);
+  color: var(--success);
+  font-weight: 600;
+}
+
+.learning-step-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--subtle);
+  overflow: hidden;
+}
+
+.learning-step-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+
+/* Mystery Prize Modal */
+.learning-prize-modal-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 14px;
+  padding: 10px 8px 6px;
+}
+
+.learning-prize-emblem {
+  width: 64px;
+  height: 64px;
+  border-radius: 18px;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.22), rgba(16, 185, 129, 0.18));
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #f59e0b;
+}
+
+.learning-prize-modal-body h3 {
+  margin: 0;
+  font-size: 1.15rem;
+  color: var(--text);
+}
+
+.learning-prize-modal-body p {
+  margin: 0;
+  font-size: 0.86rem;
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+/* 5. Bottom-Right Fireworks & Completion Celebration Toast */
+.learning-celebration-layer {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 9800;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.learning-fireworks-canvas {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  width: 480px;
+  height: 420px;
+  pointer-events: none;
+  z-index: 9801;
+}
+
+.learning-celebration-card {
+  position: relative;
+  z-index: 9802;
+  pointer-events: auto;
+  width: min(368px, calc(100vw - 36px));
+  padding: 15px 16px;
+  border-radius: 14px;
+  background: var(--panel);
+  border: 1.5px solid color-mix(in srgb, #f59e0b 65%, var(--success));
+  box-shadow:
+    0 18px 44px rgba(0, 0, 0, 0.38),
+    0 0 24px rgba(245, 158, 11, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  animation: learningCheerPop 0.34s cubic-bezier(0.18, 1.25, 0.4, 1);
+}
+
+.learning-celebration-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.learning-celebration-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.83rem;
+  font-weight: 700;
+  color: #f59e0b;
+  white-space: nowrap;
+}
+
+.learning-celebration-close {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 3px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.learning-celebration-close:hover {
+  background: var(--subtle);
+  color: var(--text);
+}
+
+.learning-celebration-task {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.learning-celebration-task-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.learning-celebration-order {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: color-mix(in srgb, var(--success) 18%, transparent);
+  color: var(--success);
+  flex: none;
+}
+
+.learning-celebration-task-info strong {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.92rem;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.learning-celebration-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.learning-celebration-jump {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 0.77rem;
+  font-weight: 600;
+  padding: 0;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.learning-celebration-jump:hover {
+  text-decoration: underline;
+}
+
+@keyframes learningCheerPop {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 22px, 0) scale(0.9);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@media (max-width: 760px) {
+  .modal.settings-modal .settings-content.settings-content-learning {
+    padding: 24px 20px 20px;
+  }
+  .learning-home-tiers {
+    grid-template-columns: 1fr;
+  }
+  .learning-split {
+    flex-direction: column;
+    overflow-y: auto;
+    gap: 18px;
+  }
+  .learning-master-list {
+    width: 100%;
+    padding-right: 0;
+    overflow-y: visible;
+  }
+  .learning-detail-pane {
+    padding-left: 0;
+    border-left: 0;
+    border-top: 1px solid var(--set-divider, var(--line));
+    padding-top: 16px;
+    overflow-y: visible;
+  }
+}

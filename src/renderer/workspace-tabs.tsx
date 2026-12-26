@@ -2,7 +2,8 @@ import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, FileText, GitCompareArrows, X } from 'lucide-react';
 import type { TerminalRecord } from '../shared/workbench';
-import { AcpTag, EngineMark } from './codex-mark';
+import { AcpTag } from './codex-mark';
+import { SessionMark } from './ssh-ui';
 import { CopyButton } from './copy-button';
 import { listDrag } from './list-drag';
 import type { WorkDocument } from './workspace-diff';
@@ -16,7 +17,7 @@ export type WorkTab = {
 };
 
 function TabIcon({ tab }: { tab: WorkTab }) {
-  if (tab.record) return <EngineMark engine={tab.record.engine} size={16} />;
+  if (tab.record) return <SessionMark record={tab.record} />;
   return tab.document?.source === 'file' ? <FileText size={15} /> : <GitCompareArrows size={15} />;
 }
 

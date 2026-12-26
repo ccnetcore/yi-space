@@ -6,9 +6,9 @@ unset NODE_OPTIONS NODE_PATH TAR_OPTIONS
 
 fail() { printf 'YiSpace: %s\n' "$*" >&2; exit 1; }
 usage() {
-  printf '%s\n' 'sudo bash install.sh [--file <Linux x64 包.tar.gz>] [--offline] [--node-archive <Node.js 24.tar.xz>]' \
+  printf '%s\n' 'sudo bash yispace-linux-x64-install.sh [--file <Linux x64 包.tar.gz>] [--offline] [--node-archive <Node.js 24.tar.xz>]' \
     'sudo yispace update --file <Linux x64 包.tar.gz>' \
-    '安装包与离线 Node.js 包旁需有同名 .sha256 文件。--offline 不下载 Node.js。'
+    '默认依次查找当前目录、CNB、GitHub。--file 指定本地包，--offline 禁止下载。'
 }
 
 base=/opt/yispace
@@ -16,7 +16,9 @@ config=/etc/yispace/headless.yaml
 home=/var/lib/yispace
 unit=/etc/systemd/system/yispace.service
 bundle=yispace-headless-linux-x64
-package=$(dirname -- "$(realpath -- "$0")")/$bundle.tar.gz
+release_tag=
+release_sha256=
+package=
 node_archive=
 offline=false
 update=false
@@ -34,12 +36,42 @@ while (( $# )); do
 done
 
 verify() {
-  local file=$1 expected actual
+  local file=$1 pinned=${2:-} expected actual
   [[ -f $file && -f $file.sha256 ]] || fail "缺少文件 $file 或 $file.sha256"
   expected=$(awk 'NR==1 {print $1}' "$file.sha256")
   [[ $expected =~ ^[[:xdigit:]]{64}$ ]] || fail 'SHA-256 校验文件格式错误'
-  actual=$(sha256sum < "$file")
+  [[ -z $pinned || ${expected,,} == "$pinned" ]] || fail '安装包与安装脚本版本不匹配'
+  actual=$(sha256sum < "$file") || fail '无法计算 SHA-256'
   [[ ${actual%% *} == "${expected,,}" ]] || fail "SHA-256 校验失败: $file"
+}
+
+select_package() {
+  local filename=yispace-linux-x64.tar.gz origin
+  if [[ -n $package ]]; then
+    verify "$package"
+    return
+  fi
+  if [[ -f $filename && -f $filename.sha256 ]]; then
+    package=$PWD/$filename
+    verify "$package" "$release_sha256"
+    return
+  fi
+  $offline && fail "离线安装需要 $filename 和 $filename.sha256"
+  [[ -n $release_tag && -n $release_sha256 ]] || fail '请使用 Release 发布的安装脚本或通过 --file 指定本地包'
+  command -v curl >/dev/null || fail '在线安装需要 curl'
+  package=$stage/$filename
+  local -a fetch=(curl -q --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 10 --max-time 900 --retry 1)
+  for origin in "https://cnb.cool/yxai_chat/yi-space/-/releases/download/$release_tag" \
+                "https://github.com/ccnetcore/yi-space/releases/download/$release_tag"; do
+    printf 'YiSpace: 正在从 %s 下载\n' "$origin"
+    if "${fetch[@]}" "$origin/$filename.sha256" -o "$package.sha256" &&
+       "${fetch[@]}" "$origin/$filename" -o "$package" &&
+       (verify "$package" "$release_sha256"); then
+      return
+    fi
+    rm -f -- "$package" "$package.sha256"
+  done
+  fail 'CNB 和 GitHub 均未取得校验通过的安装包，请检查网络或使用 --file'
 }
 
 [[ $(uname -sm) == 'Linux x86_64' ]] || fail '仅支持 Linux x64'
@@ -50,7 +82,6 @@ for tool in systemctl runuser getent flock tar sha256sum install realpath; do
 done
 exec 9>/run/yispace-install.lock
 flock -n 9 || fail '另一个安装或更新进程正在运行'
-verify "$package"
 previous=
 if [[ -L $base/current ]]; then
   previous=$(realpath -e "$base/current")
@@ -68,6 +99,7 @@ fi
 install -d -m 755 "$base" "$base/releases" /usr/local/bin
 stage=$(mktemp -d "$base/releases/.install.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
+select_package
 tar --extract --gzip --file="$package" --directory="$stage" --no-same-owner --no-same-permissions -- "$bundle"
 release=$stage/$bundle
 [[ -d $release && ! -L $release ]] || fail '包内目录不正确'

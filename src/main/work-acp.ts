@@ -35,13 +35,21 @@ import { AcpQuestions } from './acp-questions';
 import { waitingForAcpAnswer } from '../shared/workbench';
 import type { RemoteAcpHistory } from './remote-acp-history';
 import { npmCommand } from './npm-command';
-import { agyFullAccess, DEFAULT_REMOTE_ACP_MODEL, fullAccessModes, localAcpArgs, workEngines, workInstallArgs, type WorkEngine } from '../shared/work-engines';
+import { agyFullAccess, DEFAULT_REMOTE_ACP_MODEL, engineIds, fullAccessModes, localAcpArgs, workEngines, workInstallArgs, type WorkEngine } from '../shared/work-engines';
 import type { AcpEnvironment, AcpImage, AcpOption, AcpSnapshot, AcpTurnResult, TerminalRecord, TerminalTurnStatus, ToolEnvironment } from '../shared/workbench';
 
 const legacyModels = z.object({
   currentModelId: z.string(),
   availableModels: z.array(z.object({ modelId: z.string().min(1), name: z.string() })),
 });
+
+function localLauncher(engine: WorkEngine, env: ToolEnvironment | undefined, args: readonly string[]) {
+  if (!env) throw new Error('本地 ACP 环境未就绪');
+  const tool = workEngines[engine];
+  const adapter = env[tool.adapterPath];
+  if (!adapter) throw new Error('请先安装 ' + tool.name + ' ACP');
+  return launcher(adapter, env, engine, args);
+}
 
 function launcher(path: string, env: ToolEnvironment, engine: WorkEngine, args: readonly string[]) {
   if (!env.windows) {
@@ -62,9 +70,38 @@ function launcher(path: string, env: ToolEnvironment, engine: WorkEngine, args: 
   };
 }
 
-export async function inspectAcp(tools: LocalTools, engine: WorkEngine): Promise<AcpEnvironment> {
-  const env = await tools.inspect(true);
-  async function works(path: string | undefined, args = ['--version'], output = /\d+\.\d+/) {
+export function parseToolVersion(output: string): string | undefined {
+  const clean = stripVTControlCharacters(output).trim();
+  for (const line of clean.split(/\r?\n/)) {
+    const match = /(?:^|[^\d.])v?(\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?)/.exec(line.trim());
+    if (match) return match[1];
+  }
+  return undefined;
+}
+
+export async function inspectAcp(
+  tools: LocalTools,
+  engine: WorkEngine,
+  preloaded?: ToolEnvironment,
+): Promise<AcpEnvironment> {
+  const env = preloaded ?? (await tools.inspect(true));
+  const tool = workEngines[engine];
+  const cliPath = typeof env[tool.cliPath] === 'string' ? (env[tool.cliPath] as string) : '';
+  const adapterPath = typeof env[tool.adapterPath] === 'string' ? (env[tool.adapterPath] as string) : '';
+
+  async function probeVersion(path: string, args: readonly string[]): Promise<{ ok: boolean; version?: string }> {
+    if (!path) return { ok: false };
+    const cmd = launcher(path, env, engine, args);
+    return runFile(cmd.file, cmd.args, { env: tools.env(), timeout: 10000 }).then(
+      (r) => {
+        const version = parseToolVersion(r.stdout) ?? parseToolVersion(r.stderr);
+        return { ok: Boolean(version), version };
+      },
+      () => ({ ok: false }),
+    );
+  }
+
+  async function probeMatch(path: string, args: readonly string[], output: RegExp): Promise<boolean> {
     if (!path) return false;
     const cmd = launcher(path, env, engine, args);
     return runFile(cmd.file, cmd.args, { env: tools.env(), timeout: 10000 }).then(
@@ -72,18 +109,55 @@ export async function inspectAcp(tools: LocalTools, engine: WorkEngine): Promise
       () => false,
     );
   }
-  const tool = workEngines[engine];
-  const [cli, adapter] = await Promise.all([works(env[tool.cliPath]), engine === 'antigravity'
-    ? works(env.agy, ['acp', '--help'], /--dangerously-skip-permissions\b/)
-    : works(env[tool.adapterPath])]);
-  return { cli, adapter, npm: !!env.npm };
+
+  const [cliResult, adapterResult] = await Promise.all([
+    probeVersion(cliPath, tool.cliVersionArgs),
+    engine === 'antigravity'
+      ? probeMatch(adapterPath, tool.adapterVersionArgs, /--dangerously-skip-permissions\b/).then((ok) => ({
+          ok,
+          version: undefined as string | undefined,
+        }))
+      : probeVersion(adapterPath, tool.adapterVersionArgs),
+  ]);
+
+  return {
+    cli: cliResult.ok,
+    adapter: adapterResult.ok,
+    npm: !!env.npm,
+    cliVersion: cliResult.version,
+    adapterVersion: engine === 'antigravity' ? (adapterResult.ok ? cliResult.version : undefined) : adapterResult.version,
+    cliPath: cliPath || undefined,
+    adapterPath: adapterPath || undefined,
+  };
 }
 
-export async function installWorkTool(engine: WorkEngine, part: 'cli' | 'adapter') {
-  const install = workInstallArgs(engine, part);
-  if (!install) throw new Error('请通过 Antigravity CLI 官方安装指南安装或更新 agy');
-  const { file, args, ...options } = npmCommand(install);
-  await promisify(execFile)(file, args, { ...options, timeout: 300000, windowsHide: true });
+export async function inspectAllAcp(tools: LocalTools): Promise<Record<WorkEngine, AcpEnvironment>> {
+  const env = await tools.inspect(true);
+  const entries = await Promise.all(
+    engineIds.map(async (engine) => [engine, await inspectAcp(tools, engine, env)] as const),
+  );
+  return Object.fromEntries(entries) as Record<WorkEngine, AcpEnvironment>;
+}
+
+export async function installWorkTool(
+  engine: WorkEngine,
+  part: 'cli' | 'adapter',
+  options?: { upgrade?: boolean; tools?: LocalTools },
+) {
+  const install = workInstallArgs(engine, part, !!options?.upgrade);
+  if (!install) {
+    if (engine === 'antigravity' && options?.tools) {
+      const env = await options.tools.inspect(true);
+      if (env.agy) {
+        const cmd = launcher(env.agy, env, 'antigravity', ['update']);
+        await runFile(cmd.file, cmd.args, { env: options.tools.env(), timeout: 300000 });
+        return;
+      }
+    }
+    throw new Error('请通过 Antigravity CLI 官方安装指南安装或更新 agy');
+  }
+  const { file, args, ...npmOptions } = npmCommand(install);
+  await promisify(execFile)(file, args, { ...npmOptions, timeout: 300000, windowsHide: true });
 }
 
 export interface AcpInputEvents {
@@ -138,22 +212,19 @@ export class WorkAcp {
     private inputEvents?: AcpInputEvents,
     private mcpFallback?: McpServer[],
     private onUsage?: (model: string, usage: ReportableTokenUsage) => void,
+    private ssh?: { file: string; args: string[]; cwd: string },
   ) {
     this.session = record.sessionId;
-    const args = localAcpArgs(record.engine, record.acpPermission);
+    const args = localAcpArgs(record.engine, record.acpPermission ?? (ssh ? 'default' : undefined));
     this.agyBypass = args.includes(agyFullAccess);
     if (remote) return;
-    if (!env) throw new Error('本地 ACP 环境未就绪');
-    const tool = workEngines[record.engine];
-    const adapter = env[tool.adapterPath];
-    if (!adapter) throw new Error('请先安装 ' + tool.name + ' ACP');
-    const cmd = launcher(adapter, env, record.engine, args);
-    this.profile = environment.USERPROFILE || environment.HOME;
+    const cmd = ssh ?? localLauncher(record.engine, env, args);
+    if (!ssh) this.profile = environment.USERPROFILE || environment.HOME;
     this.child = spawn(cmd.file, cmd.args, {
       windowsHide: true,
       detached: process.platform === 'linux',
       cwd: record.workspace,
-      env: !env.windows && record.engine === 'codex' ? { ...environment, CODEX_PATH: env.codex } : environment,
+      env: env && !env.windows && record.engine === 'codex' ? { ...environment, CODEX_PATH: env.codex } : environment,
       stdio: 'pipe',
     });
     let stderrTail = '';
@@ -171,7 +242,7 @@ export class WorkAcp {
         ...acpErrorFields(stderrTail) }, this.closing ? 'info' : 'error');
       if (!this.closing) {
         exitDetail = signal ? '信号 ' + signal : '退出码 ' + (code ?? '未知');
-        this.state.error = '本地 ACP 适配器进程已退出（' + exitDetail + '），请重新连接。';
+        this.state.error = (ssh ? 'SSH 连接' : '本地 ACP 适配器进程') + '已退出（' + exitDetail + '），请重新连接。';
         this.notify();
       }
       resolve();
@@ -188,7 +259,7 @@ export class WorkAcp {
           const mode = this.state.permission?.value;
           // Legacy Codex adapters without a mode catalog start with the configured INITIAL_AGENT_MODE.
           const full = mode ? fullAccessModes[record.engine].includes(mode)
-            : record.engine === 'codex' && !record.acpPermission;
+            : !ssh && record.engine === 'codex' && !record.acpPermission;
           return this.approvals.request(params, signal, full);
         },
       )
@@ -258,7 +329,7 @@ export class WorkAcp {
     );
     this.supportsImages = !!init.agentCapabilities?.promptCapabilities?.image;
     const mcpServers = init.agentCapabilities?.mcpCapabilities?.http ? this.mcpServers : this.mcpFallback ?? this.mcpServers;
-    const params = { cwd: this.record.workspace, mcpServers };
+    const params = { cwd: this.ssh?.cwd ?? this.record.workspace, mcpServers };
     let result;
     if (this.session) {
       if (!init.agentCapabilities?.loadSession)
@@ -293,7 +364,7 @@ export class WorkAcp {
     // agy's bypass is process-wide. Reset any plan/edit mode restored from history underneath that flag.
     const target = this.agyBypass
       ? ['auto', 'default'].find(offered)
-      : requested && !fullModes.includes(requested) ? requested : fullModes.find(offered);
+      : this.ssh ? requested : requested && !fullModes.includes(requested) ? requested : fullModes.find(offered);
     if (target && offered(target)) {
       await this.applyNativeMode(target);
     } else if (requested && !this.agyBypass && !offered(requested)) {

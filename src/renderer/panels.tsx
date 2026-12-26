@@ -17,12 +17,17 @@ import {
   MessageSquare,
   Cpu,
   MonitorSmartphone,
-  FolderCog,
+  TerminalSquare,
   Palette,
+  Bell,
   Database,
   ScrollText,
   Info,
 } from 'lucide-react';
+import { NotificationsSettingsPanel } from './notifications';
+import { LearningChecklistPanel, LearningSidebarEntry } from './learning-panel';
+import { trackLearning } from './learning-tracker';
+import { LanguageSelect, useI18n } from './i18n';
 import type { Agent, Conversation, Memory, Settings, Snapshot } from '../shared/types';
 import { defaultGroupName, MAX_ADDITIONAL_WORKSPACES } from '../shared/conversation';
 import { Avatar, IconButton, Modal, type Act } from './ui';
@@ -35,9 +40,12 @@ import { modelChoices, savedCustomModelIds, usesYxCatalog } from '../shared/mode
 import { AgentModelsDialog } from './agent-models-dialog';
 import { ContextLimitInput, modelContextLimit } from './context-limit';
 import { ReasoningSelect } from './reasoning-select';
-import { engineIds, workEngines, type WorkEngine } from '../shared/work-engines';
+import { engineIds, type WorkEngine } from '../shared/work-engines';
 import { UpdatePanel } from './update-panel';
 import { HostsSettings } from './hosts-settings';
+import { AiToolsSettings } from './ai-tools-settings';
+import { SshSettings } from './ssh-settings';
+import { SshMark } from './ssh-ui';
 import { FEEDBACK_URL } from '../shared/update-source';
 import { DEFAULT_REASONING_EFFORT, type ReasoningEffort } from '../shared/reasoning';
 import { avatarPresets, defaultAvatar } from '../shared/presets';
@@ -63,6 +71,7 @@ export function ProviderForm({
   first?: boolean;
   showBrand?: boolean;
 }) {
+  const { locale, t, translateText } = useI18n();
   const p = state.provider;
   const [builtin, setBuiltin] = useState(p.name === BUILTIN_PROVIDER_NAME);
   const [customBase, setCustomBase] = useState(p.name === BUILTIN_PROVIDER_NAME ? '' : p.baseUrl);
@@ -106,7 +115,7 @@ export function ProviderForm({
     if (result) {
       if (!official) setFetched(result);
       setMessage(
-        result.length ? `已获取 ${result.length} 个模型，可选择默认模型。` : '暂无模型，请填写模型 ID。',
+        result.length ? t('provider.modelsFetched', { count: result.length }) : t('provider.noModels'),
       );
     }
   };
@@ -127,7 +136,7 @@ export function ProviderForm({
     setBusy(false);
     if (ok) {
       setKey('');
-      setMessage(first ? '已保存，联系人可单独选择模型。' : '已保存。可在 ACP 桌面端的自定义模型库中选择这些 ID。');
+      setMessage(first ? t('provider.savedFirst') : t('provider.savedLater'));
       onDone?.();
     }
   };
@@ -150,15 +159,15 @@ export function ProviderForm({
             <img src="./icon.png" alt="YiSpace" />
           </button>
           <h1>
-            YiSpace <span>意空间</span>
+            YiSpace {(locale === 'zh-CN' || locale === 'zh-TW') && <span>{t('login.brandSub')}</span>}
           </h1>
-          <p>让每一份想法，都有伙伴一起完成。</p>
+          <p>{t('login.providerTagline')}</p>
         </div>
       )}
       <label>
-        模型供应商
+        {t('provider.sectionLabel')}
         <select
-          aria-label="模型供应商"
+          aria-label={t('provider.sectionLabel')}
           value={builtin ? '意心 Ai' : 'custom'}
           disabled={busy}
           onChange={(e) => {
@@ -175,15 +184,15 @@ export function ProviderForm({
             setMessage('');
           }}
         >
-          <option>意心 Ai</option>
-          <option value="custom">自定义供应商</option>
+          <option value="意心 Ai">{locale === 'zh-CN' || locale === 'zh-TW' ? '意心 Ai' : 'YiXin AI'}</option>
+          <option value="custom">{t('provider.customName')}</option>
         </select>
       </label>
       {!builtin && (
         <label>
-          API 基础地址
+          {t('provider.baseUrlLabel')}
           <input
-            aria-label="API 基础地址"
+            aria-label={t('provider.baseUrlLabel')}
             value={customBase}
             disabled={busy}
             onChange={(e) => {
@@ -209,21 +218,21 @@ export function ProviderForm({
           onBlur={() => {
             if (key.trim() && !official) void loadModels();
           }}
-          placeholder={p.hasKey && base === p.baseUrl ? '留空保留已保存的 Key' : '输入 API Key，自动获取模型'}
+          placeholder={p.hasKey && base === p.baseUrl ? t('provider.apiKeyKeepPlaceholder') : t('provider.apiKeyEnterPlaceholder')}
         />
       </label>
       <label>
-        默认模型
+        {t('provider.defaultModelLabel')}
         <div className="input-action">
           <ModelInput
-            label="默认模型"
+            label={t('provider.defaultModelLabel')}
             value={model}
             onChange={(next) => {
               setModel(next);
               setContextLimit(base === p.baseUrl ? String(modelContextLimit(p, next.trim()) ?? '') : '');
             }}
             models={choices}
-            placeholder="选择或填写模型 ID"
+            placeholder={t('provider.defaultModelPlaceholder')}
           />
           <button
             type="button"
@@ -231,34 +240,34 @@ export function ProviderForm({
             onClick={() => void loadModels()}
           >
             <RefreshCw size={15} />
-            {busy ? '获取中…' : '获取模型'}
+            {busy ? t('provider.fetchingModels') : t('provider.fetchModels')}
           </button>
         </div>
       </label>
       <small
         className="single-line"
-        title="默认模型用于新联系人，已有联系人可单独设置；模型列表不代表连接已验证。"
+        title={t('provider.defaultModelHintTitle')}
       >
-        默认模型用于新联系人，可随时修改。
+        {t('provider.defaultModelHint')}
       </small>
       {!first && (
         <ContextLimitInput value={contextLimit} onChange={setContextLimit} disabled={!model.trim()} />
       )}
       {!first && (
         <label>
-          自定义模型 ID（每行一个）
+          {t('provider.customModelsLabel')}
           <textarea
             rows={3}
             value={customText}
-            placeholder="每行填写一个模型 ID"
+            placeholder={t('provider.customModelsPlaceholder')}
             onChange={(e) => setCustomDraft(e.target.value)}
           />
-          <small>ACP 桌面端使用当前工具的账号和连接验证这些 ID，无需设为默认模型。</small>
+          <small>{t('provider.customModelsHint')}</small>
         </label>
       )}
       {!first && (
         <label>
-          模型请求失败重试次数
+          {t('provider.retriesLabel')}
           <input
             type="number"
             min={0}
@@ -269,7 +278,7 @@ export function ProviderForm({
             onChange={(e) => setRequestRetries(e.target.value)}
           />
           <small>
-            可设 0–{MAX_REQUEST_RETRIES} 次，0 次关闭。请求失败或响应流中断时，Codex 按原生策略重试。
+            {t('provider.retriesHint', { max: MAX_REQUEST_RETRIES })}
           </small>
         </label>
       )}
@@ -285,20 +294,20 @@ export function ProviderForm({
           }}
         >
           <ShieldCheck size={16} />
-          测试连接
+          {t('provider.testConnection')}
         </button>
         <button className="primary" disabled={busy || (first && (!hasKey || !model.trim()))} type="submit">
-          {busy ? '请稍候…' : first ? '保存并进入 YiSpace' : '保存配置'}
+          {busy ? t('common.pleaseWait') : first ? t('provider.saveAndEnter') : t('provider.saveConfig')}
         </button>
         {!first && (
           <button
             type="button"
             disabled={busy || !agentCount}
             onClick={() => setShowAgentModels(true)}
-            title="统一设置模型、思考等级或上下文展示上限"
+            title={t('provider.applyAllAgentsTitle')}
           >
             <Users size={16} />
-            应用到全部 AI 伙伴
+            {t('provider.applyAllAgents')}
           </button>
         )}
       </div>
@@ -312,23 +321,23 @@ export function ProviderForm({
           onClose={() => setShowAgentModels(false)}
           onApplied={(count) => {
             setShowAgentModels(false);
-            setMessage(`已应用到 ${count} 位 AI 伙伴。`);
+            setMessage(t('provider.appliedToAgents', { count }));
           }}
         />
       )}
       {message && (
-        <p className="notice provider-notice single-line" title={message} role="status">
-          {message}
+        <p className="notice provider-notice single-line" title={translateText(message)} role="status">
+          {translateText(message)}
         </p>
       )}
       {first ? (
         <button type="button" className="text-button skip" onClick={() => void act('onboard.skip')}>
-          跳过登录，直接进入
+          {t('login.skipLogin')}
         </button>
       ) : (
         <>
-          <p className="muted single-line" title="请在任务结束后更换供应商或 Key；联系人保留已选择的模型。">
-            更换供应商或 Key 后，联系人保留已选择的模型。
+          <p className="muted single-line" title={t('provider.switchProviderHintTitle')}>
+            {t('provider.switchProviderHint')}
           </p>
           <button
             type="button"
@@ -336,16 +345,16 @@ export function ProviderForm({
             onClick={async () => {
               if (await act('provider.logout')) {
                 setKey('');
-                setMessage('已停止执行并清除凭据，聊天记录与文件保留。');
+                setMessage(t('provider.loggedOutNotice'));
               }
             }}
           >
-            退出登录并清除 API Key
+            {t('provider.logoutAndClear')}
           </button>
         </>
       )}
       {first && state.settings.signedOut && (
-        <small className="single-line">已退出登录，本地内容保留；可重新配置或跳过。</small>
+        <small className="single-line">{t('login.signedOutProviderNotice')}</small>
       )}
     </form>
   );
@@ -910,32 +919,44 @@ export function MemoryPanel({
   );
 }
 
+const normalizeSettingsTab = (tab?: string) =>
+  tab === 'contact' ? 'about' : tab === 'directory' ? 'data' : tab || 'appearance';
+
 export function SettingsPanel({
   state,
   act,
-  initial = 'provider',
+  initial = 'appearance',
+  rev,
   autoOpenPair = false,
   onClose,
 }: {
   state: Snapshot;
   act: Act;
   initial?: string;
+  rev?: number;
   autoOpenPair?: boolean;
   onClose?: () => void;
 }) {
-  const [tab, setTab] = useState(initial);
+  const { locale, setLocale, t, translateText } = useI18n();
+  const [tab, setTab] = useState(() => normalizeSettingsTab(initial));
   const [settings, setSettings] = useState({ ...state.settings });
   const [notice, setNotice] = useState('');
   const [confirm, setConfirm] = useState('');
   const [purge, setPurge] = useState(false);
-  useEffect(() => setTab(initial), [initial]);
+  useEffect(() => setTab(normalizeSettingsTab(initial)), [initial, rev]);
+  useEffect(() => {
+    setSettings((prev) => (prev.locale === locale ? prev : { ...prev, locale }));
+  }, [locale]);
+  useEffect(() => {
+    if (tab === 'about') trackLearning('about_visited');
+  }, [tab]);
   const save = async () => {
     const { workspaceRoot, concurrency, theme, fontSize, terminalFontSize } = settings;
     const desktopAcpDefaults = Object.fromEntries(engineIds.map(engine => [engine,
       settings.desktopAcpDefaults?.[engine] ?? { model: 'default', reasoningEffort: 'default' },
     ])) as NonNullable<Settings['desktopAcpDefaults']>;
-    if (await act('settings.save', { workspaceRoot, concurrency, theme, fontSize, terminalFontSize, desktopAcpDefaults }))
-      setNotice('设置已保存');
+    if (await act('settings.save', { workspaceRoot, concurrency, theme, locale, fontSize, terminalFontSize, desktopAcpDefaults }))
+      setNotice(t('settings.saved'));
   };
   const updateDesktopAcpDefault = (engine: WorkEngine, value: Partial<{ model: string; reasoningEffort: ReasoningEffort }>) => {
     const current = settings.desktopAcpDefaults?.[engine] ?? { model: 'default', reasoningEffort: 'default' as const };
@@ -945,15 +966,15 @@ export function SettingsPanel({
     });
   };
   const tabs = [
-    { id: 'provider', name: '模型供应商', icon: <Cpu size={17} aria-hidden="true" /> },
-    { id: 'desktopAcp', name: '桌面端工具', icon: <MonitorSmartphone size={17} aria-hidden="true" /> },
-    { id: 'hosts', name: 'YiSpace 主机', icon: <MonitorSmartphone size={17} aria-hidden="true" /> },
-    { id: 'directory', name: '默认目录', icon: <FolderCog size={17} aria-hidden="true" /> },
-    { id: 'appearance', name: '外观', icon: <Palette size={17} aria-hidden="true" /> },
-    { id: 'data', name: '数据管理', icon: <Database size={17} aria-hidden="true" /> },
-    { id: 'logs', name: '日志', icon: <ScrollText size={17} aria-hidden="true" /> },
-    { id: 'about', name: '下载与更新', icon: <Info size={17} aria-hidden="true" /> },
-    { id: 'contact', name: '问题与反馈', icon: <MessageSquare size={17} aria-hidden="true" /> },
+    { id: 'appearance', name: t('settings.tab.appearance'), icon: <Palette size={17} aria-hidden="true" /> },
+    { id: 'notifications', name: t('settings.tab.notifications'), icon: <Bell size={17} aria-hidden="true" /> },
+    { id: 'provider', name: t('settings.tab.provider'), icon: <Cpu size={17} aria-hidden="true" /> },
+    { id: 'desktopAcp', name: t('settings.tab.desktopAcp'), icon: <TerminalSquare size={17} aria-hidden="true" /> },
+    { id: 'hosts', name: t('settings.tab.hosts'), icon: <MonitorSmartphone size={17} aria-hidden="true" /> },
+    { id: 'ssh', name: t('settings.tab.ssh'), icon: <SshMark size={17} /> },
+    { id: 'data', name: t('settings.tab.data'), icon: <Database size={17} aria-hidden="true" /> },
+    { id: 'logs', name: t('settings.tab.logs'), icon: <ScrollText size={17} aria-hidden="true" /> },
+    { id: 'about', name: t('settings.tab.about'), icon: <Info size={17} aria-hidden="true" /> },
   ];
   const currentTab = tabs.find((x) => x.id === tab);
   return (
@@ -975,143 +996,96 @@ export function SettingsPanel({
             </button>
           ))}
         </div>
+        <LearningSidebarEntry
+          learning={state.settings.learning}
+          selected={tab === 'learning'}
+          onSelect={() => {
+            setTab('learning');
+            setNotice('');
+          }}
+        />
       </aside>
       <div className="settings-main">
         {onClose && (
           <div className="settings-close-bar">
-            <IconButton title="关闭面板" onClick={onClose}>
+            <IconButton title={t('common.closePanel')} onClick={onClose}>
               <X size={18} />
             </IconButton>
           </div>
         )}
-        <div className="settings-content">
-          {tab !== 'hosts' && <h2 className="settings-page-title">{currentTab?.name}</h2>}
+        <div className={`settings-content${tab === 'learning' ? ' settings-content-learning' : ''}`}>
+          {!['hosts', 'desktopAcp', 'ssh', 'learning'].includes(tab) && (
+            <h2 className="settings-page-title">{currentTab?.name}</h2>
+          )}
+          {tab === 'notifications' && <NotificationsSettingsPanel state={state} act={act} />}
+          {tab === 'learning' && (
+            <LearningChecklistPanel
+              learning={state.settings.learning}
+              onClose={onClose}
+              onChanged={async () => {
+                await act('snapshot');
+              }}
+            />
+          )}
+          {tab === 'ssh' && <SshSettings servers={state.settings.sshServers} remote={state.hostContext?.mode === 'remote'} />}
           {tab === 'provider' && <ProviderForm state={state} act={act} />}
           {tab === 'hosts' && <HostsSettings autoOpenPair={autoOpenPair} />}
           {tab === 'desktopAcp' && (
-            <div className="settings-grouped-pane">
-              <div className="settings-section-block">
-                <div className="settings-group-title">桌面端 ACP 默认值</div>
-                <p className="settings-row-desc">只用于新建的 ACP 会话。default 表示由对应工具和模型选择自己的默认值。</p>
-                {engineIds.map(engine => {
-                  const defaults = settings.desktopAcpDefaults?.[engine] ?? { model: 'default', reasoningEffort: 'default' as const };
-                  const name = workEngines[engine].name;
-                  return (
-                    <div className="settings-row settings-row-stack" key={engine}>
-                      <div className="settings-row-info">
-                        <div className="settings-row-label">{name}</div>
-                      </div>
-                      <label className="settings-row-info">
-                        <span className="settings-row-label">默认模型 ID</span>
-                        <input
-                          aria-label={`${name}默认模型 ID`}
-                          value={defaults.model}
-                          onChange={event => updateDesktopAcpDefault(engine, { model: event.target.value })}
-                          placeholder="default"
-                        />
-                      </label>
-                      <div className="settings-row-info">
-                        <div className="settings-row-label">默认思考等级</div>
-                        <ReasoningSelect
-                          label={`${name}默认思考等级`}
-                          value={defaults.reasoningEffort}
-                          onChange={reasoningEffort => updateDesktopAcpDefault(engine, { reasoningEffort })}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="settings-save-row">
-                <button type="button" className="host-accent-btn" onClick={() => void save()}>
-                  保存默认配置
-                </button>
-              </div>
-            </div>
+            <AiToolsSettings
+              defaults={settings.desktopAcpDefaults}
+              onUpdateDefault={updateDesktopAcpDefault}
+              onSave={save}
+              act={act}
+            />
           )}
           {tab === 'logs' && <LogsPanel act={act} />}
-          {tab === 'directory' && (
-            <div className="settings-grouped-pane">
-              <div className="settings-section-block">
-                <div className="settings-group-title">工作空间与执行</div>
-                <div className="settings-row settings-row-stack">
-                  <div className="settings-row-top">
-                    <div className="settings-row-info">
-                      <div className="settings-row-label">新联系人的默认工作目录</div>
-                      <p className="settings-row-desc">每位联系人使用独立的 ID 子目录，已有联系人的目录保持不变。</p>
-                    </div>
-                  </div>
-                  <div className="input-action">
-                    <input
-                      aria-label="新联系人的默认工作目录"
-                      value={settings.workspaceRoot}
-                      onChange={(e) => setSettings({ ...settings, workspaceRoot: e.target.value })}
-                    />
-                    <button
-                      type="button"
-                      className="settings-subtle-btn"
-                      onClick={async () => {
-                        const path = await act('directory.pick');
-                        if (path) setSettings({ ...settings, workspaceRoot: path });
-                      }}
-                    >
-                      选择
-                    </button>
-                  </div>
-                </div>
-                <div className="settings-row">
-                  <div className="settings-row-info">
-                    <div className="settings-row-label">最多同时执行的 Agent</div>
-                    <p className="settings-row-desc">
-                      默认 3 个。相同或包含关系的工作目录会串行执行；等待回复时释放名额并保留目录占用。
-                    </p>
-                  </div>
-                  <input
-                    aria-label="最多同时执行的 Agent"
-                    className="settings-compact-number"
-                    type="number"
-                    min={1}
-                    max={8}
-                    value={settings.concurrency}
-                    onChange={(e) => setSettings({ ...settings, concurrency: Number(e.target.value) })}
-                  />
-                </div>
-              </div>
-              <div className="settings-save-row">
-                <button type="button" className="host-accent-btn" onClick={() => void save()}>
-                  保存设置
-                </button>
-              </div>
-            </div>
-          )}
           {tab === 'appearance' && (
             <div className="settings-grouped-pane">
               <div className="settings-section-block">
-                <div className="settings-group-title">界面与显示</div>
+                <div className="settings-group-title">{t('settings.appearance.group')}</div>
                 <div className="settings-row">
                   <div className="settings-row-info">
-                    <div className="settings-row-label">外观</div>
-                    <p className="settings-row-desc">选择深色、浅色或跟随系统外观</p>
+                    <div className="settings-row-label">{t('settings.appearance.themeLabel')}</div>
+                    <p className="settings-row-desc">{t('settings.appearance.themeDesc')}</p>
                   </div>
                   <select
-                    aria-label="外观"
+                    aria-label={t('settings.appearance.themeLabel')}
                     className="settings-compact-select"
                     value={settings.theme}
-                    onChange={(e) => setSettings({ ...settings, theme: e.target.value as typeof settings.theme })}
+                    onChange={(e) => {
+                      const nextTheme = e.target.value as typeof settings.theme;
+                      setSettings({ ...settings, theme: nextTheme });
+                      if (nextTheme !== settings.theme) trackLearning('theme_switch');
+                    }}
                   >
-                    <option value="dark">深色模式</option>
-                    <option value="light">浅色模式</option>
-                    <option value="system">跟随系统</option>
+                    <option value="dark">{t('settings.appearance.themeDark')}</option>
+                    <option value="light">{t('settings.appearance.themeLight')}</option>
+                    <option value="system">{t('settings.appearance.themeSystem')}</option>
                   </select>
                 </div>
                 <div className="settings-row">
                   <div className="settings-row-info">
-                    <div className="settings-row-label">字体大小</div>
-                    <p className="settings-row-desc">当前 {settings.fontSize}px</p>
+                    <div className="settings-row-label">{t('settings.appearance.languageLabel')}</div>
+                    <p className="settings-row-desc">{t('settings.appearance.languageDesc')}</p>
+                  </div>
+                  <LanguageSelect
+                    variant="select"
+                    ariaLabel={t('settings.appearance.languageLabel')}
+                    value={locale}
+                    onChange={async (nextLocale) => {
+                      setSettings((prev) => ({ ...prev, locale: nextLocale }));
+                      await setLocale(nextLocale);
+                    }}
+                  />
+                </div>
+                <div className="settings-row">
+                  <div className="settings-row-info">
+                    <div className="settings-row-label">{t('settings.appearance.fontSizeLabel')}</div>
+                    <p className="settings-row-desc">{t('settings.appearance.currentPx', { size: settings.fontSize })}</p>
                   </div>
                   <div className="settings-slider-box">
                     <input
-                      aria-label="字体大小"
+                      aria-label={t('settings.appearance.fontSizeLabel')}
                       type="range"
                       min={12}
                       max={20}
@@ -1119,20 +1093,20 @@ export function SettingsPanel({
                       onChange={(e) => setSettings({ ...settings, fontSize: Number(e.target.value) })}
                     />
                     <div className="settings-slider-ticks">
-                      <span>小</span>
-                      <span>标准</span>
-                      <span>大</span>
+                      <span>{t('settings.appearance.sizeSmall')}</span>
+                      <span>{t('settings.appearance.sizeStandard')}</span>
+                      <span>{t('settings.appearance.sizeLarge')}</span>
                     </div>
                   </div>
                 </div>
                 <div className="settings-row">
                   <div className="settings-row-info">
-                    <div className="settings-row-label">终端字体大小</div>
-                    <p className="settings-row-desc">当前 {settings.terminalFontSize ?? 16}px</p>
+                    <div className="settings-row-label">{t('settings.appearance.terminalFontSizeLabel')}</div>
+                    <p className="settings-row-desc">{t('settings.appearance.currentPx', { size: settings.terminalFontSize ?? 16 })}</p>
                   </div>
                   <div className="settings-slider-box">
                     <input
-                      aria-label="终端字体大小"
+                      aria-label={t('settings.appearance.terminalFontSizeLabel')}
                       type="range"
                       min={10}
                       max={32}
@@ -1148,9 +1122,9 @@ export function SettingsPanel({
                 </div>
               </div>
               <div className="settings-save-row">
-                <span className="settings-hint-text">Enter 发送 · Shift + Enter 换行 · 中文输入法候选确认不会发送</span>
+                <span className="settings-hint-text">{t('settings.appearance.shortcutHint')}</span>
                 <button type="button" className="host-accent-btn" onClick={() => void save()}>
-                  应用外观
+                  {t('settings.appearance.apply')}
                 </button>
               </div>
             </div>
@@ -1158,22 +1132,22 @@ export function SettingsPanel({
           {tab === 'data' && (
             <div className="settings-grouped-pane">
               <div className="settings-section-block">
-                <div className="settings-group-title">存储</div>
+                <div className="settings-group-title">{t('settings.data.storageGroup')}</div>
                 <div className="settings-row">
                   <div className="settings-row-info">
-                    <div className="settings-row-label">本地数据目录</div>
+                    <div className="settings-row-label">{t('settings.data.localDirLabel')}</div>
                     <p className="settings-row-path">{state.dataRoot}</p>
                   </div>
                   <button type="button" className="settings-subtle-btn" onClick={() => void act('data.open')}>
                     <FolderOpen size={15} aria-hidden="true" />
-                    打开数据目录
+                    {t('settings.data.openDir')}
                   </button>
                 </div>
                 <div className="settings-row">
                   <div className="settings-row-info">
-                    <div className="settings-row-label">数据库备份</div>
+                    <div className="settings-row-label">{t('settings.data.backupLabel')}</div>
                     <p className="settings-row-desc">
-                      联系人、聊天、队列、任务、计划及记忆存储在事务数据库；凭据使用 Windows 安全存储加密。
+                      {t('settings.data.backupDesc')}
                     </p>
                   </div>
                   <button
@@ -1181,29 +1155,79 @@ export function SettingsPanel({
                     className="settings-subtle-btn"
                     onClick={async () => {
                       const path = await act('data.backup');
-                      if (path) setNotice(`数据库备份已生成：${path}。附件与工作文件请另行备份。`);
+                      if (path) setNotice(t('settings.data.backupDone', { path }));
                     }}
                   >
-                    备份数据库
+                    {t('settings.data.backupButton')}
+                  </button>
+                </div>
+              </div>
+              <div className="settings-section-block">
+                <div className="settings-group-title">{t('settings.data.workspaceGroup')}</div>
+                <div className="settings-row settings-row-stack">
+                  <div className="settings-row-top">
+                    <div className="settings-row-info">
+                      <div className="settings-row-label">{t('settings.data.defaultWorkspaceLabel')}</div>
+                      <p className="settings-row-desc">{t('settings.data.defaultWorkspaceDesc')}</p>
+                    </div>
+                  </div>
+                  <div className="input-action">
+                    <input
+                      aria-label={t('settings.data.defaultWorkspaceLabel')}
+                      value={settings.workspaceRoot}
+                      onChange={(e) => setSettings({ ...settings, workspaceRoot: e.target.value })}
+                    />
+                    <button
+                      type="button"
+                      className="settings-subtle-btn"
+                      onClick={async () => {
+                        const path = await act('directory.pick');
+                        if (path) setSettings({ ...settings, workspaceRoot: path });
+                      }}
+                    >
+                      {t('common.select')}
+                    </button>
+                  </div>
+                </div>
+                <div className="settings-row">
+                  <div className="settings-row-info">
+                    <div className="settings-row-label">{t('settings.data.concurrencyLabel')}</div>
+                    <p className="settings-row-desc">
+                      {t('settings.data.concurrencyDesc')}
+                    </p>
+                  </div>
+                  <input
+                    aria-label={t('settings.data.concurrencyLabel')}
+                    className="settings-compact-number"
+                    type="number"
+                    min={1}
+                    max={8}
+                    value={settings.concurrency}
+                    onChange={(e) => setSettings({ ...settings, concurrency: Number(e.target.value) })}
+                  />
+                </div>
+                <div className="settings-save-row">
+                  <button type="button" className="host-accent-btn" onClick={() => void save()}>
+                    {t('settings.data.saveButton')}
                   </button>
                 </div>
               </div>
               <ArchivedConversations state={state} act={act} />
               <div className="settings-section-block settings-danger-block">
-                <div className="settings-group-title">清除本地记录</div>
+                <div className="settings-group-title">{t('settings.data.clearGroup')}</div>
                 <p className="settings-row-desc">
-                  会停止任务、备份数据库并清除业务记录与 Key。工作文件、附件副本、运行时历史和备份保留，请在数据目录中自行管理。
+                  {t('settings.data.clearDesc')}
                 </p>
                 <label className="check">
                   <input type="checkbox" checked={purge} onChange={(e) => setPurge(e.target.checked)} />
-                  同时清除应用附件、运行时历史和日志（保留工作文件与备份）
+                  {t('settings.data.purgeCheckbox')}
                 </label>
                 <div className="settings-danger-action">
                   <input
-                    aria-label="清除确认"
+                    aria-label={t('settings.data.clearConfirmAria')}
                     value={confirm}
                     onChange={(e) => setConfirm(e.target.value)}
-                    placeholder="输入：清除 YiSpace 本地记录"
+                    placeholder={t('settings.data.clearConfirmPlaceholder')}
                   />
                   <button
                     type="button"
@@ -1214,7 +1238,7 @@ export function SettingsPanel({
                       if (result) setNotice(result);
                     }}
                   >
-                    备份并清除记录
+                    {t('settings.data.clearButton')}
                   </button>
                 </div>
               </div>
@@ -1226,66 +1250,74 @@ export function SettingsPanel({
               <div className="brand-mark">
                 <img src="./icon.png" alt="YiSpace" />
               </div>
-              <h2>YiSpace · 意空间</h2>
+              <h2>{t('app.windowTitle')}</h2>
               <p>
-                版本 {state.appVersion} · Codex {state.runtimeVersion}
+                {t('settings.about.versionLine', { appVersion: state.appVersion, runtimeVersion: state.runtimeVersion })}
               </p>
             </div>
             <UpdatePanel update={state.update} currentVersion={state.appVersion} act={act} />
+            <section className="about-feedback-card" aria-label={t('settings.about.feedbackTitle')}>
+              <div className="contact-panel">
+                <div className="about-feedback-head">
+                  <div className="contact-symbol">
+                    <Github size={22} />
+                  </div>
+                  <div>
+                    <h3>{t('settings.about.feedbackTitle')}</h3>
+                    <small>{t('settings.about.feedbackSub')}</small>
+                  </div>
+                </div>
+                <p>
+                  {t('settings.about.feedbackDesc')}
+                </p>
+                <div className="contact-flow">
+                  <span>{t('settings.about.flowFeedback')}</span>
+                  <span>{t('settings.about.flowReply')}</span>
+                  <span>{t('settings.about.flowIterate')}</span>
+                  <span>{t('settings.about.flowRelease')}</span>
+                </div>
+                <div className="feedback-address">
+                  <button type="button" onClick={() => void act('link.open', FEEDBACK_URL)} title={FEEDBACK_URL}>
+                    {FEEDBACK_URL}
+                  </button>
+                  <CopyButton value={FEEDBACK_URL} label={t('settings.about.copyFeedbackUrl')} />
+                </div>
+                <div className="row feedback-actions">
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() => {
+                      const url = new URL(`${FEEDBACK_URL}/new`);
+                      url.searchParams.set(
+                        'body',
+                        t('settings.about.issueBody', { version: state.appVersion }),
+                      );
+                      trackLearning('feedback_submitted', ['about_visited']);
+                      void act('link.open', url.href);
+                    }}
+                  >
+                    <MessageSquare size={16} />
+                    {t('settings.about.submitFeedback')}
+                    <ExternalLink size={14} />
+                  </button>
+                  <button type="button" onClick={() => void act('link.open', FEEDBACK_URL)}>
+                    {t('settings.about.viewFeedback')}
+                  </button>
+                  <button type="button" onClick={() => setTab('logs')}>
+                    <FolderOpen size={15} />
+                    {t('settings.about.viewLogs')}
+                  </button>
+                </div>
+                <small>
+                  {t('settings.about.feedbackHint')}
+                </small>
+              </div>
+            </section>
           </>
-        )}
-        {tab === 'contact' && (
-          <div className="contact-panel">
-            <div className="contact-symbol">
-              <Github size={28} />
-            </div>
-            <h3>你的反馈，让 YiSpace 更好。</h3>
-            <p>
-              YiSpace 是本地客户端，目前统一通过 GitHub Issues 接收反馈。提交时请登录
-              GitHub，后续回复和处理进度都在同一个 Issue 中查看。
-            </p>
-            <div className="contact-flow">
-              <span>反馈</span>
-              <span>回复</span>
-              <span>处理与迭代</span>
-              <span>版本发布</span>
-            </div>
-            <div className="feedback-address">
-              <button onClick={() => void act('link.open', FEEDBACK_URL)} title={FEEDBACK_URL}>
-                {FEEDBACK_URL}
-              </button>
-              <CopyButton value={FEEDBACK_URL} label="复制反馈地址" />
-            </div>
-            <div className="row feedback-actions">
-              <button
-                className="primary"
-                onClick={() => {
-                  const url = new URL(`${FEEDBACK_URL}/new`);
-                  url.searchParams.set(
-                    'body',
-                    `### 问题或建议\n\n请描述遇到的问题或期待的功能。\n\n### 复现步骤\n\n1. \n\n### 预期与实际表现\n\n\n### 版本信息\n\nYiSpace ${state.appVersion} · Windows\n`,
-                  );
-                  void act('link.open', url.href);
-                }}
-              >
-                <MessageSquare size={16} />
-                提交反馈
-                <ExternalLink size={14} />
-              </button>
-              <button onClick={() => void act('link.open', FEEDBACK_URL)}>查看反馈与回复</button>
-            </div>
-            <small>
-              新反馈会带上当前版本号。请补充复现步骤或截图；需要日志时可到「日志」打开文件夹，分享前请去掉密钥等敏感信息。
-            </small>
-            <button onClick={() => setTab('logs')}>
-              <FolderOpen size={15} />
-              查看日志
-            </button>
-          </div>
         )}
           {notice && (
             <p className="notice" role="status">
-              {notice}
+              {translateText(notice)}
             </p>
           )}
         </div>

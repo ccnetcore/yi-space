@@ -14,7 +14,6 @@ import {
   Search,
   ChevronDown,
   Check,
-  ArrowUpRight,
   AlertTriangle,
 } from 'lucide-react';
 import type { GitRepository, GitStatus, TerminalRecord, WorkspaceBranches } from '../shared/workbench';
@@ -23,7 +22,8 @@ import { ConfirmAction, IconButton } from './ui';
 import { GitCommitRow } from './git-commit-row';
 import { GitDeleteButton } from './git-delete-button';
 import { GitFileLabel, gitFileTitle } from './git-file-label';
-import { AcpTag, EngineMark } from './codex-mark';
+import { AcpTag } from './codex-mark';
+import { SessionMark } from './ssh-ui';
 import { WorktreeTag } from './worktree-tag';
 import type { WorkDocumentRequest } from './workspace-diff';
 
@@ -39,7 +39,6 @@ export function WorkspaceGit({
   fileChanged,
   revision,
   inspect,
-  openGit,
 }: {
   workspace: string;
   terminalId: string;
@@ -47,7 +46,6 @@ export function WorkspaceGit({
   fileChanged: (path: string, change: 'restore' | 'deleteNew') => void;
   revision: number;
   inspect: (request: WorkDocumentRequest) => void;
-  openGit: (id: string, branch?: string) => void;
 }) {
   const [repo, setRepo] = useState<GitRepository>();
   const [status, setStatus] = useState<GitStatus>();
@@ -231,8 +229,7 @@ export function WorkspaceGit({
       } catch {}
       if (next && (next.merging || next.files.some((file) => file.conflict))) {
         setError('');
-        setNotice('合并存在冲突，已跳转至 Git 页面处理');
-        openGit(repo.id);
+        setNotice('合并存在冲突，请解决冲突后提交');
       } else {
         setNotice('');
         setError(e instanceof Error ? e.message : String(e));
@@ -277,9 +274,6 @@ export function WorkspaceGit({
             <small className="source-ahead-behind" title="领先 / 落后">
               ↑{status.ahead} ↓{status.behind}
             </small>
-            <IconButton title="在 Git 页面中打开" onClick={() => openGit(repo.id)}>
-              <ArrowUpRight size={14} />
-            </IconButton>
           </div>
 
           {inProgress && (
@@ -292,9 +286,6 @@ export function WorkspaceGit({
                     ? '合并进行中'
                     : '变基进行中'}
               </span>
-              <button type="button" onClick={() => openGit(repo.id)}>
-                去 Git 处理
-              </button>
             </div>
           )}
 
@@ -405,18 +396,6 @@ export function WorkspaceGit({
                   {!localBranches.length && !remoteBranches.length && (
                     <p className="source-branch-empty">没有匹配的分支</p>
                   )}
-                </div>
-                <div className="source-branch-footer">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      closeBranchMenu();
-                      openGit(repo.id);
-                    }}
-                  >
-                    <ArrowUpRight size={13} />
-                    在 Git 中管理分支与冲突
-                  </button>
                 </div>
               </div>,
               document.body,
@@ -604,7 +583,7 @@ export function WorkspaceSessions({
       </h3>
       {matches.map((t) => (
         <button key={t.id} className="history-row" title={t.sessionId || t.name} onClick={() => open(t)}>
-          <EngineMark engine={t.engine} size={15} />
+          <SessionMark record={t} size={15} />
           <span>
             <strong>{t.name}</strong>
           </span>

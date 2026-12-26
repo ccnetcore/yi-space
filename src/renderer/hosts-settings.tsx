@@ -41,6 +41,7 @@ import { HostAvatar, HostAvatarPicker } from './host-avatar';
 import { HostModeDiagram } from './host-diagrams';
 import { WebHostSettings } from './web-host-settings';
 import { Modal } from './ui';
+import { trackLearning } from './learning-tracker';
 
 interface PairingResult {
   code: string;
@@ -260,6 +261,7 @@ export function HostsSettings({ autoOpenPair = false }: { autoOpenPair?: boolean
     setNotice(undefined);
     try {
       const result = await window.yispace.call<T>(method, input);
+      if (method === 'host.remote.reconnect') trackLearning('remote_host_connect');
       if (result && typeof result === 'object' && 'settings' in result) {
         const snap = result as unknown as HostManagementSnapshot;
         setData(snap);
@@ -468,6 +470,7 @@ export function HostsSettings({ autoOpenPair = false }: { autoOpenPair?: boolean
         ...(replaceId ? { replaceId } : {}),
       };
       const result = await window.yispace.call<HostManagementSnapshot>('host.remote.pair', input);
+      trackLearning('remote_host_connect');
       setData(result);
       setPairModalOpen(false);
       setNotice({ kind: 'info', text: replaceId ? '重新配对成功，已恢复连接' : '配对成功，已添加 YiSpace 主机' });

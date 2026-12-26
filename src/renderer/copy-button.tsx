@@ -2,7 +2,12 @@ import { Children, isValidElement, useEffect, useMemo, useRef, useState, type Re
 import { Check, Copy } from 'lucide-react';
 import { highlightCode } from './code-highlight';
 
-export function CopyButton({ value, label = '复制内容', caption = '复制' }: { value: string; label?: string; caption?: string }) {
+export function CopyButton({ value, label = '复制内容', caption = '复制', onCopied }: {
+  value: string;
+  label?: string;
+  caption?: string;
+  onCopied?: () => void;
+}) {
   const [status, setStatus] = useState('');
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -20,6 +25,7 @@ export function CopyButton({ value, label = '复制内容', caption = '复制' }
         try {
           await window.yispace.call('clipboard.write', value);
           setStatus('已复制');
+          onCopied?.();
         } catch {
           setStatus('复制失败');
         }

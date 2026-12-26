@@ -137,7 +137,6 @@ export function ComposerEditor({
 export function ChatComposer({
   pluginKey,
   provider,
-  openGit,
   draftEntry,
   conversation: c,
   input,
@@ -163,7 +162,6 @@ export function ChatComposer({
   input: RefObject<HTMLTextAreaElement | null>;
   contacts: Agent[];
   provider: Snapshot['provider'];
-  openGit: (id: string) => void;
   height: number;
   hasKey: boolean;
   running: boolean;
@@ -385,7 +383,6 @@ export function ChatComposer({
           <ComposerGit
             workspace={c.workspace || contacts.find((member) => member.id === c.leaderId)?.workspace}
             act={act}
-            openGit={openGit}
           />
         </div>
       </div>

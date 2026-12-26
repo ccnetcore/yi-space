@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import qrcode from 'qrcode-generator';
 import { WebLicenseInfo } from './web-license-info';
+import { trackLearning } from './learning-tracker';
 import {
   DEFAULT_WEB_ORIGIN,
   generateWebPassword,
@@ -150,6 +151,7 @@ export function WebHostSettings({ web, busy, callHost, copyText }: Props) {
       | { password: string }
       | undefined;
     if (!result) return;
+    trackLearning('web_paired');
     setEditing(false);
     setLinkText('');
     setParsedOk(false);
@@ -423,7 +425,10 @@ export function WebHostSettings({ web, busy, callHost, copyText }: Props) {
                   <button
                     type="button"
                     className="settings-subtle-btn"
-                    onClick={() => void callHost('link.open', web.address)}
+                    onClick={() => {
+                      trackLearning('web_opened', ['web_paired']);
+                      void callHost('link.open', web.address);
+                    }}
                   >
                     <ExternalLink size={14} />
                     打开网页

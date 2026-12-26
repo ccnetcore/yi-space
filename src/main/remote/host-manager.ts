@@ -183,13 +183,36 @@ export class HostManager {
       ].includes(method)
     )
       throw new Error('此操作需要在远程主机本机执行');
-    if (['avatar.pick', 'clipboard.write', 'clipboard.readText', 'link.open', 'update.page'].includes(method))
+    if (
+      [
+        'avatar.pick',
+        'clipboard.write',
+        'clipboard.readText',
+        'link.open',
+        'update.page',
+        'notifications.save',
+        'learning.update',
+      ].includes(method)
+    )
       return this.service.call(method, input);
     const client = this.clients.get(this.activeHostId);
     if (!client || client.status !== 'online') throw new Error(client?.error ?? '远程主机未连接');
     if (method === 'snapshot') {
       const snapshot = await client.call<Record<string, unknown>>(method, input);
-      return { ...snapshot, hostContext: this.context() };
+      const localSettings = this.service.store.state.settings;
+      const remoteSettings =
+        snapshot.settings && typeof snapshot.settings === 'object'
+          ? (snapshot.settings as Record<string, unknown>)
+          : {};
+      return {
+        ...snapshot,
+        settings: {
+          ...remoteSettings,
+          notifications: localSettings.notifications,
+          learning: localSettings.learning,
+        },
+        hostContext: this.context(),
+      };
     }
     if (method === 'attachment.pick') {
       const remaining = z

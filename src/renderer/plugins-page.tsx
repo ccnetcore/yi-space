@@ -10,6 +10,7 @@ import './plugins.css';
 import { NativeManager } from './native-manager';
 import type { TerminalProject } from '../shared/workbench';
 import { capabilityLabels, type CapabilityKind } from '../shared/capabilities';
+import { CapabilityTabIcon } from './capability-picker';
 
 interface PluginDetailData {
   id: string;
@@ -134,6 +135,7 @@ function AccountSetup({
       ) : github ? (
         <>
           <p>创建 GitHub Fine-grained personal access token，选择需要访问的仓库，并按需授予相应权限。Issues 写入需要 Issues 读写权限。Token 会加密保存在本机。</p>
+          <p>选择 $GitHub MCP 后，助手可在令牌权限内直接操作仓库。从已绑定的工作区上传 Release 附件时不会再弹窗确认。</p>
           <button type="button" onClick={() => void act('link.open', 'https://github.com/settings/tokens')}>
             创建 GitHub Token
           </button>
@@ -222,7 +224,7 @@ export function PluginsPage({
   act: Act;
   active: boolean;
 }) {
-  const [tab, setTab] = useState<CapabilityKind>('extension');
+  const [tab, setTab] = useState<Exclude<CapabilityKind, 'ssh'>>('extension');
   const [busy, setBusy] = useState<Record<string, string>>({});
   const [detail, setDetail] = useState<{ plugin: Plugin; data?: PluginDetailData; loading: boolean }>();
   const [wizard, setWizard] = useState<{
@@ -387,6 +389,7 @@ export function PluginsPage({
         <div className="cap-tabs">
           {(['extension', 'skill', 'mcp'] as const).map((key) => (
             <button key={key} aria-pressed={tab === key} onClick={() => setTab(key)}>
+              <CapabilityTabIcon kind={key} size={14} />
               {capabilityLabels[key]}
             </button>
           ))}

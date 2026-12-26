@@ -72,12 +72,36 @@ button.update-repository {
 .update-history {
   margin-right: auto;
 }
+.about-feedback-card {
+  margin-top: 26px;
+  padding: 20px;
+  border: 1px solid var(--set-divider, var(--line));
+  border-radius: 12px;
+  background: var(--set-card, var(--panel));
+}
+.about-feedback-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.about-feedback-head h3 {
+  margin: 0;
+  font-size: 0.94rem;
+  font-weight: 600;
+  color: var(--text);
+}
+.about-feedback-head small {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.74rem;
+  color: var(--muted);
+}
 .contact-panel {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 18px;
-  padding-top: 12px;
+  gap: 14px;
+  padding-top: 0;
 }
 .contact-panel h3,
 .contact-panel p {

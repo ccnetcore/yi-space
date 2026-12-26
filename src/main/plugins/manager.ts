@@ -182,7 +182,7 @@ export class Plugins {
             '- 认证方式：GitHub Fine-grained Personal Access Token（加密保存在本机安全凭据存储中）。\n' +
             '- 生效范围：开启并连接后，聊天会话及所有本地 ACP 会话均可通过 $GitHub MCP 全局调用。\n' +
             '- 原生 CLI 说明：为避免将 Token 以明文写入 ~/.codex/config.toml 等外部文件，原生终端 CLI 中不会自动安装；如需在纯终端 CLI 中直接使用，可在下方引擎原生 MCP 中手动添加。\n' +
-            '- 安全建议：调用写入类工具前确认目标仓库、对象和操作内容。',
+            '- 选择 GitHub MCP 后，助手可在令牌权限内直接操作仓库，包括从已绑定的本地工作区上传 Release 附件。上传前不会再弹窗确认。',
         };
       }
       const meta =
@@ -424,7 +424,7 @@ export class Plugins {
         guides.push(
           p.id === 'gitlab-mcp'
             ? gitlabGuide
-            : '通过 GitHub MCP 使用 GitHub 官方提供的工具集。YiSpace 工具名以 github_mcp_ 加官方工具名暴露，调用时会转回官方名称。调用写入工具前先确认目标仓库、对象和操作内容。',
+            : '通过 GitHub MCP 使用 GitHub 官方提供的工具集。YiSpace 工具名以 github_mcp_ 加官方工具名暴露，调用时会转回官方名称。写入前根据用户指令核对目标仓库、对象和操作内容。',
         );
       } else if (p.id === 'tmeet') {
         const cli = this.meeting.binary();

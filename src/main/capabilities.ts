@@ -12,6 +12,8 @@ import type { Store } from './store';
 import type { Plugins } from './plugins/manager';
 import type { PluginTools } from './plugins/plugin-tools';
 import { externalTools, TurnTools } from './capability-tools';
+import { sshAddress } from '../shared/ssh';
+import { findServer, sshHint } from './ssh';
 import {
   NativeCatalog,
   publicItem,
@@ -92,6 +94,7 @@ export class Capabilities {
   }
   private list(context: CapabilityContext) {
     const { workspace, remote, limited, terminal } = this.context(context);
+    if (terminal?.target) return [];
     const items: NativeItem[] = this.store.state.plugins
       .filter((plugin) => !remote && plugin.kind === 'builtin')
       .map((plugin) => ({
@@ -116,6 +119,12 @@ export class Capabilities {
           items.push(...catalog.servers());
         } catch {}
       }
+    }
+    if (!limited) for (const server of this.store.state.settings?.sshServers ?? []) {
+      items.push({
+        id: 'ssh:' + server.id, kind: 'ssh', name: server.name, avatar: server.avatar,
+        description: sshAddress(server),
+      });
     }
     for (const item of items) {
       item.enabled = this.store.state.settings?.capabilityStates?.[item.id] ?? true;
@@ -153,6 +162,7 @@ export class Capabilities {
     const hints: string[] = [];
     const external: PluginTools[] = [];
     for (const item of selected) {
+      if (item.kind === 'ssh') hints.push(sshHint(findServer(this.store, item.id.slice(4))));
       if (item.kind === 'skill')
         hints.push(
           `请先读取技能 ${JSON.stringify(item.name)} 的 ${JSON.stringify(item.path)}，相对路径以该文件所在目录为准。若无法读取请明确说明。`,
@@ -327,7 +337,6 @@ export class Capabilities {
       await confirm('复制 MCP 配置（包括环境变量和请求头）？', item.name + '\n' + dest.file);
       dest.save(item.name, item.config);
     } else if (method === 'capability.test' && item?.config) {
-      await confirm('启动本地程序或连接 MCP 服务？', item.description + '\n' + catalog.file);
       const tools = externalTools(item.config, workspace || this.store.root);
       try {
         return (await tools.open()).map((tool) => tool.name);

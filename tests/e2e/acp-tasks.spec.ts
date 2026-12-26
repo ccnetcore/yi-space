@@ -209,7 +209,11 @@ for (const transport of ['http', 'stdio'] as const)
       await page.locator('.cap-chips button').click();
       await expect(page.locator('.cap-chips')).toHaveCount(0);
       await input.fill('@');
-      await expect(page.locator('.acp-agent-picker-create.is-pinned')).toBeVisible();
+      const delegateTabs = page.locator('.acp-agent-picker-tabs button');
+      await expect(delegateTabs.first()).toContainText('新建桌面端');
+      await expect(delegateTabs.first()).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.locator('.acp-agent-picker-tabs').getByRole('button', { name: /全部/ })).toHaveCount(0);
+      await expect(page.locator('.acp-agent-picker-create')).toBeVisible();
       await expect(page.getByRole('option', { name: '新建远程 Antigravity CLI ACP api 桌面端' })).toBeVisible();
       await input.fill('@审查');
       await page.getByRole('option', { name: /审查 Agent/ }).click();

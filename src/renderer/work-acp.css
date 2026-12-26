@@ -1427,8 +1427,26 @@
 .acp-edit-link small {
   flex: none;
 }
-.acp-answer > .copy-button {
-  position: static;
-  opacity: 1;
+.acp-answer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  min-height: 24px;
   margin: 2px 0 6px;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+.acp-answer:is(:hover, :focus-within) .acp-answer-actions {
+  opacity: 1;
+}
+.acp-answer-actions > .copy-button {
+  position: static;
+  margin: 0;
+}
+.acp-answer-actions time {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }

@@ -20,6 +20,7 @@ import { isYiSpaceCallback } from './yxai-auth';
 import { needsAdministratorInstall } from './windows-install';
 import { releasePage } from './release-source';
 import { HostManager } from './remote/host-manager';
+import { normalizeLocale, setLocale, t } from '../shared/i18n';
 
 let window: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -71,10 +72,10 @@ if (!app.requestSingleInstanceLock()) {
       if (process.platform === 'win32' && app.isPackaged && await needsAdministratorInstall(process.execPath)) {
         const { response } = await dialog.showMessageBox({
           type: 'warning',
-          title: 'YiSpace 需要管理员权限安装',
-          message: '当前启动的是仅为此用户安装的 YiSpace。',
-          detail: '请运行新版安装包，并在 Windows 权限提示中确认。安装完成后，回到原 Windows 账号打开 YiSpace，即可继续使用原来的聊天记录和设置。',
-          buttons: ['打开安装包下载页', '退出'],
+          title: t('app.startup.adminTitle'),
+          message: t('app.startup.adminMessage'),
+          detail: t('app.startup.adminDetail'),
+          buttons: [t('app.startup.adminOpenDownload'), t('app.startup.adminQuit')],
           defaultId: 0,
           cancelId: 1,
         });
@@ -94,6 +95,7 @@ if (!app.requestSingleInstanceLock()) {
         : resolve('node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe');
       if (!existsSync(runtime)) throw new Error('缺少打包的 Codex 运行时，请重新安装或运行 npm ci');
       service = new Service(dataRoot, runtime);
+      setLocale(normalizeLocale(service.store.state.settings.locale));
       hostManager = new HostManager(service, dataRoot, (event, data) => {
         if (!window || window.isDestroyed()) return;
         if (event === 'changed') window.webContents.send('yispace:changed');
@@ -113,7 +115,7 @@ if (!app.requestSingleInstanceLock()) {
         minHeight: 620,
         frame: false,
         backgroundColor: '#0a0a0a',
-        title: 'YiSpace · 意空间',
+        title: t('app.windowTitle'),
         icon: windowIcon,
         show: false,
         webPreferences: {
@@ -154,8 +156,8 @@ if (!app.requestSingleInstanceLock()) {
         if (!noticed) {
           noticed = true;
           new Notification({
-            title: 'YiSpace 已在托盘运行',
-            body: '后台任务仍会继续。点击托盘图标打开；托盘菜单可停止任务后退出。',
+            title: t('app.tray.runningTitle'),
+            body: t('app.tray.runningBody'),
           }).show();
         }
       });
@@ -181,7 +183,7 @@ if (!app.requestSingleInstanceLock()) {
       service.updater.on('reminder', (version: string) => {
         if (!window || window.isDestroyed() || (window.isVisible() && !window.isMinimized()) || !Notification.isSupported()) return;
         updateNotification?.close();
-        updateNotification = new Notification({ title: 'YiSpace 有新版本', body: `v${version} 已发布，点击查看更新。` });
+        updateNotification = new Notification({ title: t('app.update.newVersionTitle'), body: t('app.update.newVersionBody', { version }) });
         updateNotification.on('click', () => {
           if (window?.isMinimized()) window.restore();
           window?.show();
@@ -211,7 +213,7 @@ if (!app.requestSingleInstanceLock()) {
       });
       service.store.on('fatal', (error: Error) => {
         service.logs.write('error', 'storage.failed', errorContext(error));
-        dialog.showErrorBox('YiSpace 保存失败', `操作未可靠保存，执行将停止。${error.message}`);
+        dialog.showErrorBox(t('app.storage.saveFailedTitle'), t('app.storage.saveFailedBody', { message: error.message }));
         void service.scheduler.stopAll();
       });
       ipcMain.handle('yispace:call', async (event, method, input) => {
@@ -220,6 +222,30 @@ if (!app.requestSingleInstanceLock()) {
         if (typeof method !== 'string' || method.length > 80) return { ok: false, error: '无效操作' };
         try {
           if (method === 'window.active') return { ok: true, value: isWindowActive() };
+          if (method === 'notification.send') {
+            const payload = (input && typeof input === 'object' ? input : {}) as {
+              title?: unknown;
+              body?: unknown;
+              forceSystem?: unknown;
+            };
+            const forceSystem = payload.forceSystem === true;
+            if (isWindowActive() && !forceSystem) {
+              return { ok: true, value: { delivered: 'in-app' as const } };
+            }
+            if (Notification.isSupported()) {
+              const title =
+                typeof payload.title === 'string' && payload.title.trim()
+                  ? payload.title.trim().slice(0, 120)
+                  : t('app.notification.defaultTitle');
+              const body =
+                typeof payload.body === 'string' ? payload.body.trim().slice(0, 300) : '';
+              const systemNotice = new Notification({ title, body });
+              systemNotice.on('click', () => showMainWindow());
+              systemNotice.show();
+              setTimeout(() => systemNotice.close(), 6000);
+            }
+            return { ok: true, value: { delivered: 'system' as const } };
+          }
           if (method === 'conversation.read' && !isWindowActive()) return { ok: true, value: true };
           if (method === 'window.minimize') {
             window.minimize();
@@ -247,19 +273,25 @@ if (!app.requestSingleInstanceLock()) {
           return { ok: false, error: error instanceof Error ? error.message : '操作失败' };
         }
       });
+      const applyMainLocale = () => {
+        setLocale(normalizeLocale(service.store.state.settings.locale));
+        if (window && !window.isDestroyed()) window.setTitle(t('app.windowTitle'));
+        tray?.setToolTip(t('app.tray.tooltip'));
+        tray?.setContextMenu(
+          Menu.buildFromTemplate([
+            { label: t('app.tray.open'), click: () => window?.show() },
+            { type: 'separator' },
+            { label: t('app.tray.quit'), click: () => app.exit(0) },
+          ]),
+        );
+      };
       tray = new Tray(nativeImage.createFromPath(iconPath).resize({ width: 32, height: 32 }));
-      tray.setToolTip('YiSpace · 意空间');
       tray.on('click', () => {
         window?.show();
         window?.focus();
       });
-      tray.setContextMenu(
-        Menu.buildFromTemplate([
-          { label: '打开 YiSpace', click: () => window?.show() },
-          { type: 'separator' },
-          { label: '退出 YiSpace', click: () => app.exit(0) },
-        ]),
-      );
+      applyMainLocale();
+      service.store.on('changed', applyMainLocale);
       const devUrl = process.env.YISPACE_DEV_URL || process.env.YIBOT_DEV_URL;
       if (devUrl && !app.isPackaged) await window.loadURL(devUrl);
       else await window.loadFile(join(__dirname, '../renderer/index.html'));
@@ -267,7 +299,7 @@ if (!app.requestSingleInstanceLock()) {
     })
     .catch((error) => {
       new Diagnostics(join(dataRoot, 'logs')).write('error', 'app.start_failed', errorContext(error));
-      dialog.showErrorBox('YiSpace 启动失败', String(error));
+      dialog.showErrorBox(t('app.startup.failedTitle'), String(error));
       quitting = true;
       app.quit();
     });
@@ -277,19 +309,18 @@ async function requestQuit() {
   if (service?.git.busy || service?.codexImport.busy) {
     await dialog.showMessageBox({
       type: 'info',
-      title: service.codexImport.busy ? '会话正在导入' : 'Git 操作进行中',
-      message: '请等待当前操作完成后退出。',
-      buttons: ['知道了'],
+      title: service.codexImport.busy ? t('app.quit.importingTitle') : t('app.quit.gitBusyTitle'),
+      message: t('app.quit.waitMessage'),
+      buttons: [t('common.gotIt')],
     });
     return;
   }
   if (service?.scheduler.busy || service?.terminals.busy) {
     const result = await dialog.showMessageBox({
       type: 'question',
-      title: '任务仍在运行',
-      message:
-        '任务或终端仍在运行。选择继续后台运行，或停止并保存后退出；终端下次可恢复已记录的 Codex 会话。已完成的文件操作不会撤销。',
-      buttons: ['继续后台运行', '停止后退出'],
+      title: t('app.quit.tasksRunningTitle'),
+      message: t('app.quit.tasksRunningMessage'),
+      buttons: [t('app.quit.keepRunning'), t('app.quit.stopAndQuit')],
       defaultId: 0,
       cancelId: 0,
     });

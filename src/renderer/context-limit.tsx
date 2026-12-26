@@ -1,4 +1,6 @@
 import type { Agent, Provider, Run, Snapshot } from '../shared/types';
+import { translateText } from '../shared/i18n';
+import { useI18n } from './i18n';
 
 export function modelContextLimit(provider: Provider, model: string) {
   const limit = provider.modelContextLimits?.[model];
@@ -39,14 +41,14 @@ export function memberContext(
     modelLimit,
     limit,
     percent,
-    source: agent.contextLimit ? '成员设置' : modelLimit ? '模型设置' : 'Codex',
+    source: agent.contextLimit ? translateText('成员设置') : modelLimit ? translateText('模型设置') : 'Codex',
   };
 }
 
 export function ContextLimitInput({
   value,
   onChange,
-  placeholder = '自动 · 跟随 Codex',
+  placeholder,
   onCommit,
   disabled,
 }: {
@@ -56,16 +58,17 @@ export function ContextLimitInput({
   onCommit?: (value: number | null) => void;
   disabled?: boolean;
 }) {
+  const { translateText: tr } = useI18n();
   return (
     <label>
-      上下文展示上限（tokens）
+      {tr('上下文展示上限（tokens）')}
       <input
         type="number"
         min={1}
         max={Number.MAX_SAFE_INTEGER}
         step={1}
         value={value}
-        placeholder={placeholder}
+        placeholder={placeholder ? tr(placeholder) : tr('自动 · 跟随 Codex')}
         disabled={disabled}
         onChange={(e) => onChange(e.currentTarget.value)}
         onBlur={(e) => {
