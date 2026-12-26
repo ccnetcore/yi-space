@@ -110,8 +110,17 @@ describe('shared i18n engine', () => {
     expect(tw.translateText('默认文件夹与终端插件连接')).toBe('預設資料夾與終端機外掛連線');
     expect(tw.translateText('保存后恢复备份日志')).toBe('儲存後恢復備份日誌');
 
+    expect(en.translateText('终端切换与多窗口分屏')).toBe('Terminal Switch & Split Windows');
+    expect(en.translateText('将 Codex 桌面端会话切换到终端模式')).toBe(
+      'Switch a Codex Desktop session to Terminal mode',
+    );
+    expect(en.translateText('在工作区开启多窗口分屏布局')).toBe(
+      'Open a split-window layout in the workspace',
+    );
+
     const ja = createI18n('ja-JP');
     expect(ja.translateText('上下文展示上限（tokens）')).toBe('コンテキスト表示上限（tokens）');
     expect(ja.translateText('开启 YiSpace 通知')).toBe('YiSpace 通知を有効にする');
+    expect(ja.translateText('终端切换与多窗口分屏')).toBe('ターミナル切替とマルチウィンドウ分割');
   });
 });

@@ -124,7 +124,7 @@ async function main() {
     web.start();
     const socketPath = process.env.YISPACE_ADMIN_SOCKET;
     if (socketPath)
-      stopAdmin = await startHeadlessAdmin(socketPath, { server, web, issuePairing, cancelPairing });
+      stopAdmin = await startHeadlessAdmin(socketPath, { service, server, web, issuePairing, cancelPairing });
     const stopped = new Promise<void>((done) => {
       process.once('SIGTERM', done);
       process.once('SIGINT', done);

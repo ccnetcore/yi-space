@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import qrcode from 'qrcode-generator';
 import {
   ArrowRightLeft,
@@ -30,7 +30,9 @@ import {
   formatHostAddress,
   formatPairingCode,
   normalizePairingCode,
+  parsePairLink,
   type HostConnectionModeMeta,
+  type YiSpaceDeepLink,
   type HostMode,
   type HostManagementSnapshot,
   type LocalHostSettings,
@@ -141,9 +143,17 @@ function getModeStatus(mode: HostConnectionModeMeta, data?: HostManagementSnapsh
   return { tone: 'idle', label: '未连接' };
 }
 
-export function HostsSettings({ autoOpenPair = false }: { autoOpenPair?: boolean }) {
+export function HostsSettings({
+  autoOpenPair = false,
+  deepLink,
+}: {
+  autoOpenPair?: boolean;
+  deepLink?: { id: number; link: YiSpaceDeepLink };
+}) {
   const [data, setData] = useState<HostManagementSnapshot>();
   const [activeMode, setActiveMode] = useState<HostMode>('connect');
+  const [webDeepLink, setWebDeepLink] = useState<{ id: number; origin?: string; invite: string; raw: string }>();
+  const handledDeepLinkId = useRef(0);
   const [pairing, setPairing] = useState<PairingResult>();
   const [now, setNow] = useState(() => Date.now());
   const [notice, setNotice] = useState<{ kind: 'info' | 'error'; text: string }>();
@@ -214,6 +224,34 @@ export function HostsSettings({ autoOpenPair = false }: { autoOpenPair?: boolean
       openPairModal();
     }
   }, [autoOpenPair]);
+
+  useEffect(() => {
+    if (!deepLink || handledDeepLinkId.current === deepLink.id) return;
+    handledDeepLinkId.current = deepLink.id;
+    if (deepLink.link.kind === 'web') {
+      setActiveMode('web');
+      setPairModalOpen(false);
+      setWebDeepLink({
+        id: deepLink.id,
+        origin: deepLink.link.origin,
+        invite: deepLink.link.invite,
+        raw: deepLink.link.raw,
+      });
+      return;
+    }
+    if (deepLink.link.kind === 'pair') {
+      setActiveMode('connect');
+      setReplaceId('');
+      setPairError('');
+      setPairName('');
+      setPairAvatar('');
+      setPairText(deepLink.link.raw);
+      setPairUrl(deepLink.link.url ? formatHostAddress(deepLink.link.url) : '');
+      setPairCode(formatPairingCode(deepLink.link.code));
+      setParsedHint(deepLink.link.url ? '已自动识别主机地址与配对码' : '已自动识别配对码，请继续填写主机地址');
+      setPairModalOpen(true);
+    }
+  }, [deepLink]);
 
   // Countdown tick while pairing code is shown
   useEffect(() => {
@@ -386,42 +424,15 @@ export function HostsSettings({ autoOpenPair = false }: { autoOpenPair?: boolean
       setParsedHint('');
       return false;
     }
-    const linkMatch = trimmed.match(/yispace:\/\/pair\?[^\s]+/i);
-    if (linkMatch) {
-      try {
-        const parsed = new URL(linkMatch[0]);
-        const url = parsed.searchParams.get('url') ?? '';
-        const code = parsed.searchParams.get('code') ?? '';
-        if (url) setPairUrl(formatHostAddress(url));
-        if (code) setPairCode(formatPairingCode(code));
-        if (url && code) {
-          setParsedHint('已自动识别主机地址与配对码');
-          return true;
-        }
-        if (code) {
-          setParsedHint('已自动识别配对码，请继续填写主机地址');
-          return true;
-        }
-      } catch {
-        setParsedHint('');
-        if (!silentIfPlain) setPairError('配对口令格式不正确，请重新复制');
-        return false;
-      }
+    const parsed = parsePairLink(trimmed);
+    if (parsed) {
+      if (parsed.url) setPairUrl(formatHostAddress(parsed.url));
+      setPairCode(formatPairingCode(parsed.code));
+      setParsedHint(parsed.url ? '已自动识别主机地址与配对码' : '已自动识别配对码，请继续填写主机地址');
+      return true;
     }
-    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-      try {
-        const parsed = JSON.parse(trimmed) as { code?: unknown; url?: unknown };
-        const code = typeof parsed.code === 'string' ? parsed.code.trim() : '';
-        const url = typeof parsed.url === 'string' ? parsed.url.trim() : '';
-        if (code) {
-          if (url) setPairUrl(formatHostAddress(url));
-          setPairCode(formatPairingCode(code));
-          setParsedHint(url ? '已自动识别主机地址与配对码' : '已自动识别配对码，请继续填写主机地址');
-          return true;
-        }
-      } catch {
-        // Ignore non-JSON input
-      }
+    if (!silentIfPlain && /yispace:\/\/pair/i.test(trimmed)) {
+      setPairError('配对口令格式不正确，请重新复制');
     }
     setParsedHint('');
     return false;
@@ -611,7 +622,15 @@ export function HostsSettings({ autoOpenPair = false }: { autoOpenPair?: boolean
 
       {/* Section 3: Mode Content */}
       {activeMode === 'web' ? (
-        data && <WebHostSettings web={data.web} busy={busy} callHost={callHost} copyText={copyText} />
+        data && (
+          <WebHostSettings
+            web={data.web}
+            busy={busy}
+            callHost={callHost}
+            copyText={copyText}
+            deepLink={webDeepLink}
+          />
+        )
       ) : !selectedModeMeta.available ? (
         <section className="host-upcoming-card">
           <div className="host-upcoming-icon" aria-hidden="true">

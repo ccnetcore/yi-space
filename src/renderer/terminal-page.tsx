@@ -51,6 +51,7 @@ import { WorkspaceDock } from './workspace-dock';
 import { ModeTransition } from './work-mode-transition';
 import { FilePreview } from './workspace-preview';
 import { WorkspaceFileIcon } from './workspace-file-icon';
+import { SshFiles } from './ssh-files';
 import { TerminalConfigPanel } from './terminal-config-panel';
 import { compareListOrder } from '../shared/list-order';
 import { SessionCreator, RemoteConnectionCredentials, RemoteConnectionField, type SessionOptions } from './session-creator';
@@ -906,7 +907,13 @@ export function TerminalPage({ state, act, active, target, openChat, workspaceFi
   const panelRecord =
     (activeDocument && activeTerminals.find((t) => t.id === activeDocument.owner)) || record;
   const showLocalTree = !!panelRecord && panelRecord.target?.kind !== 'ssh' && visited;
-  const { workbench, list, files: tree } = useWorkbenchPanels(state.settings, act, 'terminal', showLocalTree);
+  const [sshFilesHidden, setSshFilesHidden] = useState(false);
+  const sshSession =
+    panelRecord?.target?.kind === 'ssh' && state.hostContext?.mode !== 'remote' ? panelRecord : undefined;
+  const showSshTree = !!sshSession && !sshFilesHidden && visited;
+  const { workbench, list, files: tree } = useWorkbenchPanels(
+    state.settings, act, 'terminal', showLocalTree || showSshTree,
+  );
   function inspect(request: WorkDocumentRequest, owner = panelRecord?.id) {
     if (!owner) return;
     const key = JSON.stringify([
@@ -1079,6 +1086,16 @@ export function TerminalPage({ state, act, active, target, openChat, workspaceFi
         const result = await window.yispace.call<TerminalRecord>('terminal.switch', { id: record.id, mode });
         if (mode === 'acp' && record.engine === 'codex' && !record.remoteEndpoint) {
           trackLearning('codex_desktop_create', ['project_create']);
+        }
+        if (
+          mode === 'terminal' &&
+          (record.mode ?? 'terminal') === 'acp' &&
+          record.engine === 'codex' &&
+          !record.remoteEndpoint &&
+          !record.target
+        ) {
+          const isSplit = Boolean(workbench.current?.querySelector('.workspace-dock[data-split="true"]'));
+          trackLearning('codex_switch_terminal', isSplit ? ['workspace_multi_window'] : undefined);
         }
         if ((result.mode ?? 'terminal') !== mode || mode === (record.mode ?? 'terminal'))
           setTransition(undefined);
@@ -1309,6 +1326,12 @@ export function TerminalPage({ state, act, active, target, openChat, workspaceFi
               );
             }}
           />
+          {showSshTree && sshSession && (
+            <>
+              <Splitter {...tree.splitter} reverse label="调整 SSH 文件宽度" />
+              <SshFiles key={sshSession.id} id={sshSession.id} width={tree.width} />
+            </>
+          )}
           {showLocalTree && panelRecord && <>
               <Splitter {...tree.splitter} reverse label="调整工作区文件宽度" />
               <Tree
@@ -1341,6 +1364,15 @@ export function TerminalPage({ state, act, active, target, openChat, workspaceFi
         {!activeDocument && record && (
           <footer className="session-actions">
             <div className="session-modes" role="group" aria-label="会话模式">
+              {sshSession && (
+                <IconButton
+                  title={sshFilesHidden ? '显示 SSH 文件' : '隐藏 SSH 文件'}
+                  active={!sshFilesHidden}
+                  onClick={() => setSshFilesHidden(value => !value)}
+                >
+                  <Files size={15} />
+                </IconButton>
+              )}
               {record.target ? <small>{record.target.kind === 'powershell' ? 'PowerShell' : record.mode === 'acp'
                 ? 'SSH · ' + workEngines[record.engine].name + ' 桌面端' : 'SSH 终端'}</small>
                 : record.remoteEndpoint ? <small>ACP api</small> : workEngines[record.engine].switchModes ? (['terminal', 'acp'] as const).map((mode) => (

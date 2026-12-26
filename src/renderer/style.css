@@ -1761,6 +1761,44 @@ p:has(.chat-inline-mention) {
 .provider-form .row .primary {
   flex: 1;
 }
+.provider-actions-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 22px;
+}
+.provider-actions-secondary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.provider-actions-bar button {
+  height: 36px;
+  padding: 0 14px;
+  font-size: 0.82rem;
+  border-radius: 9px;
+}
+.provider-actions-bar .provider-save-btn {
+  min-width: 112px;
+  padding: 0 22px;
+  flex: 0 0 auto;
+}
+.provider-danger-zone {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+.provider-danger-zone > p {
+  margin: 0;
+  font-size: 0.8rem;
+}
 .provider-form > small {
   display: block;
   font-size: 0.72rem;

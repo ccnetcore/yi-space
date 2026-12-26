@@ -332,6 +332,13 @@ export const settingsPhrases: Readonly<Record<string, string>> = {
   隐藏授权码: 'Hide auth code',
   显示授权码: 'Show auth code',
   登录账号: 'Login Account',
+  'Web 登录安全设置': 'Web Login Security Settings',
+  手动粘贴: 'Paste Manually',
+  '快捷导入：粘贴 yispace://web?... 链接自动填充下方字段': 'Quick import: paste yispace://web?... link to auto-fill below',
+  授权码来源请通过官网获取: 'Obtain your auth code via our website',
+  联系我们: 'Contact Us',
+  '请先填写服务地址和 Web 服务授权码，完成后即可配置 Web 登录安全设置。':
+    'Enter the service URL and Web service auth code first to configure Web login security settings.',
   填写网页登录用户名: 'Enter web login username',
   留空保持当前密码: 'Leave blank to keep current password',
   '12 位以上，含大小写与特殊字符': '12+ chars with upper, lower, and symbol',

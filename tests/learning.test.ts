@@ -28,10 +28,16 @@ describe('learning checklist & notification settings', () => {
     });
   });
 
-  it('numbers tasks sequentially 1..11 and requires accepting challenge before tracking completions', () => {
-    expect(LEARNING_TASKS).toHaveLength(11);
+  it('numbers tasks sequentially 1..12 and requires accepting challenge before tracking completions', () => {
+    expect(LEARNING_TASKS).toHaveLength(12);
     expect(LEARNING_TASKS.map((task) => task.globalOrder)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+    ]);
+    expect(LEARNING_TASKS.filter((task) => task.tier === 'novice').map((task) => task.code)).toEqual([
+      'YL-101',
+      'YL-102',
+      'YL-103',
+      'YL-104',
     ]);
 
     // Before accepting challenge, step actions do not complete tasks
@@ -78,13 +84,32 @@ describe('learning checklist & notification settings', () => {
     expect(r3.newlyCompletedCodes).toEqual(['YL-304']);
     expect(state.retryingTasks).not.toContain('YL-304');
 
+    // Complete novice task #4 (YL-104): Codex desktop -> terminal switch + multi-window split
+    const rSwitch = applyLearningUpdate(
+      state,
+      { type: 'steps', steps: ['codex_switch_terminal'] },
+      5500,
+    );
+    state = rSwitch.learning;
+    expect(rSwitch.newlyCompletedCodes).toEqual([]);
+    expect(state.completedSteps?.codex_switch_terminal).toBe(5500);
+
+    const rSplit = applyLearningUpdate(
+      state,
+      { type: 'steps', steps: ['workspace_multi_window'] },
+      5600,
+    );
+    state = rSplit.learning;
+    expect(rSplit.newlyCompletedCodes).toEqual(['YL-104']);
+    expect(getLearningSummary(state).completedCount).toBe(2);
+
     // Complete all remaining tasks -> unlocks mystery grand prize
     const allSteps = LEARNING_TASKS.flatMap((task) => task.steps.map((step) => step.id));
     const rAll = applyLearningUpdate(state, { type: 'steps', steps: allSteps }, 6000);
     expect(rAll.allJustCompleted).toBe(true);
     expect(getLearningSummary(rAll.learning)).toMatchObject({
-      totalCount: 11,
-      completedCount: 11,
+      totalCount: 12,
+      completedCount: 12,
       percent: 100,
       allCompleted: true,
     });

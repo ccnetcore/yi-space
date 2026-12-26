@@ -1,12 +1,13 @@
 import { launchTestElectron } from './launch-electron';
 import { test, expect } from '@playwright/test';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { Store } from '../../src/main/store';
 import type { Snapshot } from '../../src/shared/types';
 import { LEARNING_TASKS } from '../../src/shared/learning';
 
-test('auto-opens settings learning challenge until accepted, master-detail 1..11 layout without codes, 3 notification switches & bottom-right toasts', async () => {
+test('auto-opens settings learning challenge until accepted, master-detail 1..12 layout without codes, 3 notification switches & bottom-right toasts', async () => {
   test.setTimeout(120000);
   const root = mkdtempSync(join(tmpdir(), 'YiSpace-learning-notify-'));
   const env = { ...process.env, YISPACE_DATA_DIR: join(root, 'data') } as Record<string, string>;
@@ -60,7 +61,7 @@ test('auto-opens settings learning challenge until accepted, master-detail 1..11
     await expect(settings.getByTestId('learning-challenge-gate')).toBeVisible();
     await expect(settings.locator('[data-task-code]')).toHaveCount(0);
 
-    // 3. Click "接受挑战" -> persists acceptance & reveals all 11 tasks in master-detail layout
+    // 3. Click "接受挑战" -> persists acceptance & reveals all 12 tasks in master-detail layout
     await settings.getByRole('button', { name: '接受挑战', exact: true }).click();
     const checklist = settings.getByTestId('learning-checklist-panel');
     await expect(checklist).toBeVisible();
@@ -68,17 +69,21 @@ test('auto-opens settings learning challenge until accepted, master-detail 1..11
     const snapAfterAccept = await page.evaluate(() => window.yispace.call<Snapshot>('snapshot'));
     expect(snapAfterAccept.settings.learning?.accepted).toBe(true);
 
-    // Verify sequential 1..11 numbering on left master list and NO internal task codes ("YL-") displayed in UI
-    expect(LEARNING_TASKS).toHaveLength(11);
+    // Verify sequential 1..12 numbering on left master list and NO internal task codes ("YL-") displayed in UI
+    expect(LEARNING_TASKS).toHaveLength(12);
     const indexTexts = await checklist.locator('.learning-item-index').allTextContents();
     expect(indexTexts.map((s) => s.trim())).toEqual([
-      '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11',
+      '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12',
     ]);
     await expect(settings).not.toContainText('YL-');
 
-    // Clicking a task on the left updates the right detail pane
+    // Clicking a task on the left updates the right detail pane (including novice #4 YL-104)
     const detailPane = checklist.getByTestId('learning-task-detail');
     await expect(detailPane.locator('.learning-detail-title')).toHaveText('开启通知与个性配色');
+    await checklist.locator('[data-task-code="YL-104"]').click();
+    await expect(detailPane.locator('.learning-detail-title')).toHaveText('终端切换与多窗口分屏');
+    await expect(detailPane).toContainText('将 Codex 桌面端会话切换到终端模式');
+    await expect(detailPane).toContainText('在工作区开启多窗口分屏布局');
     await checklist.locator('[data-task-code="YL-301"]').click();
     await expect(detailPane.locator('.learning-detail-title')).toHaveText('远程模式 Antigravity ACP API');
     await expect(detailPane).toContainText('新建远程模式 Antigravity CLI ACP API，发送消息');
@@ -204,14 +209,14 @@ test('auto-opens settings learning challenge until accepted, master-detail 1..11
     await expect(celebration).toBeVisible();
     await celebration.getByRole('button', { name: '关闭喝彩提示' }).click();
 
-    // 7. Complete all 11 tasks & verify Mystery Grand Prize unlocks
+    // 7. Complete all 12 tasks & verify Mystery Grand Prize unlocks
     const allStepIds = LEARNING_TASKS.flatMap((t) => t.steps.map((s) => s.id));
     await page.evaluate(
       (steps) => window.yispace.call('learning.update', { type: 'steps', steps }),
       allStepIds,
     );
     await learningEntryBtn.click();
-    await expect(progressBar).toHaveAttribute('aria-valuenow', '11');
+    await expect(progressBar).toHaveAttribute('aria-valuenow', '12');
     await expect(learningEntryBtn).toContainText('通关');
 
     const prizeBtn = settings.getByRole('button', { name: '获取神秘大奖', exact: true });
@@ -220,6 +225,81 @@ test('auto-opens settings learning challenge until accepted, master-detail 1..11
     await expect(page.getByRole('dialog', { name: '神秘大奖 · 通关荣誉' })).toBeVisible();
     await expect(page.getByText('恭喜通关 YiSpace 全部试炼！')).toBeVisible();
 
+    expect(pageErrors).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});
+
+test('completes novice task #4 (YL-104) by switching Codex desktop to terminal and splitting workspace windows', async () => {
+  test.setTimeout(90000);
+  const workspace = mkdtempSync(join(tmpdir(), 'YiSpace-learning-yl104-'));
+  const data = join(workspace, 'data');
+  const store = new Store(data);
+  store.mutate((state) => {
+    state.settings.onboarded = true;
+    state.settings.learning = { accepted: true };
+    state.terminalProjects.push({ id: 'project', name: '新手分屏项目', workspace });
+    state.terminals.push(
+      { id: 'codex-a', name: 'Codex 主会话', workspace, projectId: 'project', engine: 'codex', mode: 'acp', createdAt: 1, updatedAt: 1 },
+      { id: 'codex-b', name: 'Codex 副会话', workspace, projectId: 'project', engine: 'codex', mode: 'acp', createdAt: 2, updatedAt: 2 },
+    );
+    state.settings.terminalTabs = { ids: ['codex-a', 'codex-b'], selected: 'codex-a' };
+  });
+  store.close();
+
+  const boot = join(workspace, 'boot.cjs');
+  writeFileSync(
+    boot,
+    `const { app, ipcMain } = require('electron');
+    app.setAsDefaultProtocolClient = () => false;
+    const handle = ipcMain.handle.bind(ipcMain);
+    ipcMain.handle = (channel, listener) => handle(channel, (event, method, payload) => {
+      if (channel === 'yispace:call' && ['terminal.acp.open', 'terminal.acp.state'].includes(method)) {
+        return { ok: true, value: { entries: [], queued: [], queuePaused: false, permissions: [], working: false, connected: true } };
+      }
+      if (channel === 'yispace:call' && method === 'terminal.switch') {
+        return { ok: true, value: { id: payload.id, name: 'Codex 主会话', workspace: ${JSON.stringify(workspace)}, projectId: 'project', engine: 'codex', mode: payload.mode, createdAt: 1, updatedAt: Date.now() } };
+      }
+      return listener(event, method, payload);
+    });
+    require(${JSON.stringify(resolve('dist/main/index.js'))});`,
+  );
+
+  const env = { ...process.env, YISPACE_DATA_DIR: data } as Record<string, string>;
+  delete env.ELECTRON_RUN_AS_NODE;
+  const app = await launchTestElectron({ args: [boot], env });
+
+  try {
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setBounds({ width: 1280, height: 820 }));
+    const page = await app.firstWindow();
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.getByRole('button', { name: '终端与桌面端', exact: true }).click();
+    const panes = page.locator('.dock-group');
+    await expect(panes).toHaveCount(1);
+
+    // Step 1: Switch Codex desktop session to terminal mode
+    await page.getByRole('button', { name: '切换到终端', exact: true }).click();
+    await expect.poll(async () => {
+      const snap = await page.evaluate(() => window.yispace.call<Snapshot>('snapshot'));
+      return Boolean(snap.settings.learning?.completedSteps?.codex_switch_terminal);
+    }).toBe(true);
+
+    // Step 2: Split second tab to create multi-window layout -> completes YL-104!
+    await page.getByRole('tab', { name: /Codex 副会话/ }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '向右分屏' }).click();
+    await expect(panes).toHaveCount(2);
+
+    const celebration = page.getByTestId('learning-celebration-toast');
+    await expect(celebration).toBeVisible();
+    await expect(celebration).toContainText('终端切换与多窗口分屏');
+
+    const finalSnap = await page.evaluate(() => window.yispace.call<Snapshot>('snapshot'));
+    expect(finalSnap.settings.learning?.completedSteps?.codex_switch_terminal).toBeTruthy();
+    expect(finalSnap.settings.learning?.completedSteps?.workspace_multi_window).toBeTruthy();
+    expect(finalSnap.settings.learning?.completedTasks?.['YL-104']).toBeTruthy();
     expect(pageErrors).toEqual([]);
   } finally {
     await app.close();

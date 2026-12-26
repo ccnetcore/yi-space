@@ -109,6 +109,13 @@ export const tasksPhrases: Readonly<Record<string, string>> = {
   新建一个工作区项目: 'Create a workspace project',
   '创建 Codex 桌面端（ACP）会话': 'Create a Codex Desktop (ACP) session',
   在桌面端会话中发送消息: 'Send a prompt in the Desktop session',
+  终端切换与多窗口分屏: 'Terminal Switch & Split Windows',
+  '将 Codex 桌面端切换到终端模式，并体验工作区多窗口分屏':
+    'Switch a Codex Desktop session to Terminal mode and try split-window layout',
+  '在 Codex 桌面端会话底部切换至终端模式，再多打开一个会话或文件标签，通过右键分屏或拖拽标签实现多窗口并排协作。':
+    'Switch to Terminal mode from the bottom bar of a Codex Desktop session, then open another session or file tab and right-click or drag a tab to split windows side by side.',
+  '将 Codex 桌面端会话切换到终端模式': 'Switch a Codex Desktop session to Terminal mode',
+  在工作区开启多窗口分屏布局: 'Open a split-window layout in the workspace',
   自动化定时任务值守: 'Automated Scheduled Tasks',
   '浏览任务，创建一个定时任务': 'Browse Tasks and create a scheduled task',
   '进入左侧「任务」中心，切换到定时任务视图，安排一项按计划自动执行的任务。':

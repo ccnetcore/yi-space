@@ -214,6 +214,10 @@ function asProfile({ id, ...data }: SshServer) {
   return data;
 }
 
+export function sshFileConnection(server: SshServer) {
+  return { file: sshFile(), args: ['-T', ...sshArguments(asProfile(server))] };
+}
+
 export function sshHint(server: SshServer) {
   const args = sshArguments(asProfile(server));
   return (
@@ -230,6 +234,7 @@ export function sshHint(server: SshServer) {
 }
 
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+export { quote as sshQuote };
 
 export function shellLaunch(store: Store, target: NonNullable<TerminalRecord['target']>) {
   if (target.kind === 'powershell') {

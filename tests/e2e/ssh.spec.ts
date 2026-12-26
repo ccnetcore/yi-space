@@ -30,6 +30,17 @@ test('SSH management, session targets and standalone PowerShell', async () => {
       'ipcMain.handle = (channel, fn) => handle(channel, (event, method, ...args) => {',
       "  if (channel === 'yispace:call' && method === 'clipboard.write') { global.copied = args[0]; return {ok:true, value:true}; }",
       "  if (channel === 'yispace:call' && method === 'ssh.test') return args[0].username === 'deploy' ? {ok:true,value:true} : {ok:false,error:'公钥认证失败'};",
+      "  if (channel === 'yispace:call' && method === 'ssh.files') {",
+      '    const {action, path} = args[0];',
+      "    const names = path === '/' ? ['tmp'] : ['notes.txt', 'sample.zip'];",
+      "    if (action === 'list') return {ok:true,value:{path, entries:names.map(name=>({name,directory:name==='tmp',size:5,modified:0,link:false}))}};",
+      "    if (action === 'read') return {ok:true,value:{text:'hello',revision:'a'.repeat(64)}};",
+      "    if (action === 'upload') return {ok:true,value:{notice:JSON.stringify([path,...args[0].paths])}};",
+      "    if (action === 'drag') return {ok:true,value:{notice:'拖出 '+path}};",
+      "    if (action === 'compress' && args[0].destination === '/tmp/notes.txt.zip') return {ok:true,value:{notice:'服务器缺少 zip',install:'apt install zip'}};",
+      "    if (action === 'extract') return {ok:true,value:{notice:'服务器缺少 unzip',install:'apt install unzip'}};",
+      "    return {ok:false,error:'不应执行其他文件操作'};",
+      '  }',
       "  if (channel === 'yispace:call' && (method === 'terminal.acp.open' || method === 'terminal.acp.state'))",
       '    return {ok:true, value:{connected:true, working:false, entries:[], queued:[], approvals:[]}};',
       '  return fn(event, method, ...args);',
@@ -162,6 +173,57 @@ test('SSH management, session targets and standalone PowerShell', async () => {
     await button('在测试中新增').click();
     await button('启动').click();
     await chooseServer('ACP 编程指令');
+    await button('在测试中新增').click();
+    await button('SSH 服务器').click();
+    await picker.getByRole('button', { name: '桌面端', exact: true }).click();
+    await picker.getByRole('button', { name: /开发机/ }).click();
+    await button('启动').click();
+    const files = page.getByLabel('SSH 文件管理');
+    const address = files.getByLabel('远程目录');
+    await expect(address).toHaveValue('/');
+    const uploadFolder = join(root, '上传目录');
+    const uploadFile = join(root, '上传文件.txt');
+    mkdirSync(uploadFolder);
+    writeFileSync(uploadFile, 'test');
+    const bounds = (await files.getByText('tmp', { exact: true }).boundingBox())!;
+    const cdp = await page.context().newCDPSession(page);
+    for (const type of ['dragEnter', 'dragOver', 'drop'] as const) {
+      await cdp.send('Input.dispatchDragEvent', {
+        type, x: bounds.x + 3, y: bounds.y + 3,
+        data: { items: [], files: [uploadFile, uploadFolder], dragOperationsMask: 1 },
+      });
+    }
+    await cdp.detach();
+    await expect(files.getByRole('status')).toHaveText(JSON.stringify(['/tmp', uploadFile, uploadFolder]));
+    await files.getByText('tmp', { exact: true }).click();
+    await expect(address).toHaveValue('/tmp');
+    await files.getByText('notes.txt').dispatchEvent('dragstart');
+    await expect(files.getByRole('status')).toHaveText('拖出 /tmp/notes.txt');
+    await files.getByText('notes.txt', { exact: true }).click();
+    await expect(page.getByLabel('文件内容')).toHaveValue('hello');
+    await page.getByRole('dialog', { name: '编辑文件' }).getByText('取消').click();
+    await files.getByText('notes.txt').click({ button: 'right' });
+    await page.getByRole('menu', { name: 'SSH 文件操作' }).getByText('压缩…').click();
+    const compress = page.getByRole('dialog', { name: '压缩', exact: true });
+    await compress.getByText('.zip', { exact: true }).click();
+    await expect(compress.getByLabel('压缩包名')).toHaveValue('notes.txt.zip');
+    await compress.getByText('确定').click();
+    const install = page.getByRole('dialog', { name: '需要安装服务器命令' });
+    await expect(install.locator('code')).toHaveText('apt install zip');
+    await install.getByText('关闭', { exact: true }).click();
+    await files.getByText('sample.zip').click({ button: 'right' });
+    await page.getByRole('menu', { name: 'SSH 文件操作' }).getByText('解压到…').click();
+    await page.getByRole('dialog', { name: '解压到' }).getByText('确定').click();
+    await expect(install.locator('code')).toHaveText('apt install unzip');
+    await install.getByText('复制安装命令').click();
+    await expect
+      .poll(() => app.evaluate(() => (globalThis as typeof globalThis & { copied: string }).copied))
+      .toBe('apt install unzip');
+    await address.fill('/var/../');
+    await address.press('Enter');
+    await expect(address).toHaveValue('/');
+    await button('隐藏 SSH 文件').click();
+    await expect(files).not.toBeVisible();
     const chatId = await page.evaluate(async () => {
       const agent = await window.yispace.call<{ id: string }>('agent.save', { name: '测试伙伴' });
       return (await window.yispace.call<{ id: string }>('conversation.direct', agent.id)).id;

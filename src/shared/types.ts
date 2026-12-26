@@ -409,6 +409,7 @@ export interface Bridge {
   onWorkUpdate(callback: (id: string) => void): () => void;
   onTerminal(callback: (event: TerminalEvent) => void): () => void;
   onHostStatus(callback: (context: import('./remote-host').HostContext) => void): () => void;
+  onDeepLink?(callback: (url: string) => void): () => void;
 }
 export const liveStatuses: RunStatus[] = [
   'queued',

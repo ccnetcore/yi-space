@@ -11,6 +11,9 @@ const install = [
   String.raw`tr -d '\r' | (read -r type key comment && { grep -qF -- $key authorized_keys || printf '\n%s %s YiSpace\n' $type $key >> authorized_keys; })`,
 ].join('; ');
 
+const passwordOnly = '服务器当前仅提供密码认证。请让管理员检查 PubkeyAuthentication yes 和 AuthenticationMethods，重载 SSH 服务后重试。';
+const verifyFailed = '公钥登录验证失败。请检查上方 SSH 错误、authorized_keys 和文件权限。如密钥设有口令，请先将其加入 ssh-agent。';
+
 export function pairingScript(profile: Pick<SshProfile, 'host' | 'username' | 'port'>, windows: boolean) {
   const host = profile.host.trim();
   const username = profile.username.trim();
@@ -55,8 +58,16 @@ export function pairingScript(profile: Pick<SshProfile, 'host' | 'username' | 'p
       String.raw`  if ($publicKey -notmatch '^ssh-ed25519 [A-Za-z0-9+/]+=*( |$)') { throw '公钥格式无效。' }`,
       `  $publicKey | ${enroll} '${install.replaceAll("'", "''")}'`,
       '  if ($LASTEXITCODE -ne 0) { throw "公钥安装失败，请检查登录权限。" }',
-      '  ' + verify,
-      '  if ($LASTEXITCODE -ne 0) { throw "私钥登录测试失败。如密钥设置了口令，请先将其加入 ssh-agent。" }',
+      '  try {',
+      "    $ErrorActionPreference = 'Continue'",
+      `    $result = ${verify} 2>&1`,
+      '    $status = $LASTEXITCODE',
+      "  } finally { $ErrorActionPreference = 'Stop' }",
+      '  $result | ForEach-Object { Write-Host $_ }',
+      '  if ($status -ne 0) {',
+      `    if (($result | Out-String).Contains('Permission denied (password)')) { throw '${passwordOnly}' }`,
+      `    throw '${verifyFailed}'`,
+      '  }',
       '  Write-Host "配对成功，请返回 YiSpace 保存服务器。"',
       '}',
     ].join('\n');
@@ -75,7 +86,14 @@ export function pairingScript(profile: Pick<SshProfile, 'host' | 'username' | 'p
     'fi',
     `grep -qE '^ssh-ed25519 [A-Za-z0-9+/]+=*( |$)' "$SSH_KEY.pub"`,
     `head -n 1 "$SSH_KEY.pub" | ${enroll} '${install.replaceAll("'", `'"'"'`)}'`,
-    verify,
+    `if ! result=$(${verify} 2>&1); then`,
+    `  printf '%s\\n' "$result" >&2`,
+    '  case "$result" in',
+    `    *'Permission denied (password)'*) echo '${passwordOnly}' >&2 ;;`,
+    `    *) echo '${verifyFailed}' >&2 ;;`,
+    '  esac',
+    '  exit 1',
+    'fi',
     'echo "配对成功，请返回 YiSpace 保存服务器。"',
     ')',
   ].join('\n');

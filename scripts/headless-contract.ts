@@ -30,7 +30,7 @@ const env: NodeJS.ProcessEnv = {
 delete env.DISPLAY;
 delete env.WAYLAND_DISPLAY;
 
-function command(args: string[], input?: object) {
+function command(args: string[], input?: object | string) {
   return new Promise<string>((done, reject) => {
     const child = execFile(
       process.execPath,
@@ -41,7 +41,7 @@ function command(args: string[], input?: object) {
         else done(stdout.trim());
       },
     );
-    child.stdin!.end(input ? JSON.stringify(input) : '');
+    child.stdin!.end(typeof input === 'string' ? input : input ? JSON.stringify(input) : '');
   });
 }
 
@@ -80,6 +80,11 @@ async function verifyWeb(keyFile: string) {
       JSON.stringify({ hostName: 'contract', credentialKeyFile: keyFile, listen: { enabled: false } }),
     );
     await withHost([], async () => {
+      await assert.rejects(command(['login', '--reuse']), /没有可复用/);
+      await assert.rejects(command(['login', '--stdin'], '  '), /API Key/);
+      const login = await command(['login', '--stdin'], secret + '\n');
+      assert(!login.includes(secret));
+      assert.equal(JSON.parse(login).configured, true);
       await assert.rejects(command(['web', 'setup', '--stdin'], { ...setup, invite: 'bad' }), /拒绝连接/);
       await assert.rejects(
         command(['web', 'setup', '--stdin'], { ...setup, invite: 'full' }),
@@ -116,6 +121,8 @@ async function verifyWeb(keyFile: string) {
       const status = JSON.parse(await command(['status', '--json']));
       assert.equal(status.ws.enabled, false);
       assert.equal(status.web.status, 'online');
+      assert.equal(JSON.parse(await command(['login', 'status'])).configured, true);
+      assert.equal(JSON.parse(await command(['login', '--reuse'])).configured, true);
       assert.equal(status.web.workAccess, true);
       assert.equal(new Set(keys).size, 1);
       assert(!JSON.stringify(status).includes(secret));
@@ -314,6 +321,7 @@ async function run() {
     probe.close();
   });
   await verifyWeb(keyFile);
+  rmSync(join(dataDir, 'config', 'credentials.bin'));
   writeFileSync(configPath, `hostName: contract\nlisten: { enabled: true, port: ${port} }`);
   const busy = createServer();
   busy.listen(port, '127.0.0.1');

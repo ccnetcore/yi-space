@@ -145,6 +145,9 @@ test('pairing uses a dedicated key, validated form values and strict key-only ve
     expect(script).toContain('StrictHostKeyChecking=yes');
     expect(script).toContain('PasswordAuthentication=no');
     expect(script).toContain('BatchMode=yes');
+    expect(script).toContain('Permission denied (password)');
+    expect(script).toContain('PubkeyAuthentication yes');
+    expect(script).toContain('ssh-agent');
     for (const invalid of [
       { host: '-x' },
       { host: 'x; exit' },

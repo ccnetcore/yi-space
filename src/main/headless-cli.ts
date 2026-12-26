@@ -11,7 +11,9 @@ import { setListenEnabled } from './headless-config';
 const root = resolve(__dirname, '../..');
 const config = process.env.YISPACE_CONFIG || '/etc/yispace/headless.yaml';
 const socketPath = process.env.YISPACE_ADMIN_SOCKET || '/run/yispace/control.sock';
-const help = `YiSpace Headless ${CLIENT_VERSION}
+const help = `YiSpace Linux ${CLIENT_VERSION}
+  yispace login [--stdin | --reuse]       配置意心 AI 聊天（隐藏输入 / 标准输入 / 复用已存密钥）
+  yispace login status                    查看聊天配置状态，不显示密钥
   yispace -v | --version                   查看安装版本
   yispace start | stop | restart | status  管理 systemd 服务
   yispace enable | disable                 开关服务开机自启
@@ -35,9 +37,9 @@ function run(file: string, args: string[]) {
   return result.status === 0;
 }
 
-async function promptWeb() {
+async function promptSetup(kind: 'web' | 'login') {
   if (!process.stdin.isTTY || !process.stderr.isTTY)
-    throw new Error('请在终端交互配置，或使用 web setup --stdin');
+    throw new Error(`请在终端交互配置，或使用 ${kind === 'login' ? 'login' : 'web setup'} --stdin`);
   let hidden = false;
   const output = new Writable({
     write(chunk, _encoding, done) {
@@ -57,6 +59,7 @@ async function promptWeb() {
     }
   };
   try {
+    if (kind === 'login') return { apiKey: await secret('意心 AI API Key: ') };
     const origin =
       (await input.question(`Web 服务根地址 [${DEFAULT_WEB_ORIGIN}]: `)).trim() || DEFAULT_WEB_ORIGIN;
     const username = await input.question('登录用户名: ');
@@ -157,8 +160,12 @@ async function main(args: string[]) {
     return run('/bin/bash', [join(root, 'install.sh'), '--update', '--file', resolve(args[2])]);
   }
   let payload: object;
-  if (command === 'web setup' || command === 'web setup --stdin') {
-    const setup = command.endsWith('--stdin') ? readSetup() : await promptWeb();
+  if (command === 'login' || command === 'login --stdin') {
+    const apiKey = (command === 'login' ? (await promptSetup('login')).apiKey : readFileSync(0, 'utf8'))?.trim();
+    if (!apiKey || /\s/.test(apiKey) || apiKey.length > 2000) throw new Error('请提供单个有效的 API Key');
+    payload = { command: 'login', apiKey };
+  } else if (command === 'web setup' || command === 'web setup --stdin') {
+    const setup = command.endsWith('--stdin') ? readSetup() : await promptSetup('web');
     payload = { command: 'web setup', setup };
   } else if (args.length === 3 && args[0] === 'devices' && args[1] === 'revoke') {
     payload = { command: 'devices revoke', deviceId: args[2] };
@@ -166,6 +173,8 @@ async function main(args: string[]) {
     [
       'status',
       'status --json',
+      'login status',
+      'login --reuse',
       'ws status',
       'devices',
       'pair',

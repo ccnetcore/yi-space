@@ -33,5 +33,10 @@ const bridge: Bridge = {
     ipcRenderer.on('yispace:host-status', listener);
     return () => ipcRenderer.removeListener('yispace:host-status', listener);
   },
+  onDeepLink(callback) {
+    const listener = (_event: unknown, url: string) => callback(url);
+    ipcRenderer.on('yispace:deep-link', listener);
+    return () => ipcRenderer.removeListener('yispace:deep-link', listener);
+  },
 };
 contextBridge.exposeInMainWorld('yispace', bridge);

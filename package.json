@@ -1,6 +1,6 @@
 {
   "name": "yispace",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "private": true,
   "description": "YiSpace 意空间 · 本地 AI 联系人与任务协作",
   "author": "YiSpace",
@@ -51,6 +51,7 @@
     "remark-gfm": "4.0.1",
     "remark-math": "6.0.0",
     "smol-toml": "1.9.1",
+    "ssh2-streams": "0.4.10",
     "ws": "^8.23.2",
     "yaml": "2.9.1",
     "zod": "4.1.12"
@@ -63,6 +64,7 @@
     "@types/node": "24.10.0",
     "@types/react": "19.2.2",
     "@types/react-dom": "19.2.2",
+    "@types/ssh2-streams": "0.1.13",
     "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "5.1.0",
     "electron": "45.3.1",

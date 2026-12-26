@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import { CLIENT_VERSION } from '../shared/client-identity';
+import { BUILTIN_DEFAULT_MODEL, BUILTIN_PROVIDER_BASE, BUILTIN_PROVIDER_NAME } from '../shared/provider';
 import { safeStorage } from './headless-platform';
 import type { RemoteHostServer } from './remote/host-server';
 import { WebHost, webConfig } from './remote/web-host';
@@ -38,6 +39,7 @@ export function createHeadlessWeb(service: Service, hostName: string, configDir:
 
 const requestSchema = z.strictObject({
   command: z.string(),
+  apiKey: z.string().trim().min(1).max(2000).regex(/^\S+$/).optional(),
   deviceId: z.string().min(1).max(100).optional(),
   setup: z
     .strictObject({
@@ -50,16 +52,26 @@ const requestSchema = z.strictObject({
 });
 
 interface AdminOptions {
+  service: Service;
   server?: RemoteHostServer;
   web: WebHost;
   issuePairing: () => { code: string; expiresAt: number };
   cancelPairing: () => void;
 }
 
-async function dispatch({ server, web, issuePairing, cancelPairing }: AdminOptions, input: unknown) {
+async function dispatch({ service, server, web, issuePairing, cancelPairing }: AdminOptions, input: unknown) {
   const request = requestSchema.safeParse(input);
   if (!request.success) throw new Error('无效参数，请检查命令或 Web 地址、用户名和授权码');
-  const { command, deviceId, setup } = request.data;
+  const { command, deviceId, setup, apiKey } = request.data;
+  const loginStatus = () => {
+    const { provider, settings } = service.store.state;
+    return {
+      configured: provider.baseUrl === BUILTIN_PROVIDER_BASE && provider.hasKey && settings.onboarded && !settings.signedOut,
+      hasKey: provider.hasKey,
+      onboarded: settings.onboarded,
+      model: provider.defaultModel,
+    };
+  };
   const ws = () => ({
     enabled: !!server,
     port: server?.listeningPort,
@@ -67,6 +79,27 @@ async function dispatch({ server, web, issuePairing, cancelPairing }: AdminOptio
     online: server?.authorizedDevices().filter((device) => device.online).length ?? 0,
   });
   switch (command) {
+    case 'login status':
+      return loginStatus();
+    case 'login':
+    case 'login --reuse': {
+      const { provider, settings } = service.store.state;
+      const official = provider.baseUrl === BUILTIN_PROVIDER_BASE;
+      if (command === 'login' && !apiKey) throw new Error('请输入意心 AI API Key');
+      if (command === 'login --reuse') {
+        if (apiKey || !official || !provider.hasKey || settings.signedOut)
+          throw new Error('没有可复用的意心 AI API Key，请执行 yispace login');
+        if (settings.onboarded) return loginStatus();
+      }
+      await service.call('provider.save', {
+        name: BUILTIN_PROVIDER_NAME,
+        baseUrl: BUILTIN_PROVIDER_BASE,
+        apiKey,
+        defaultModel: official && provider.defaultModel ? provider.defaultModel : BUILTIN_DEFAULT_MODEL,
+        models: official ? provider.models : [BUILTIN_DEFAULT_MODEL],
+      });
+      return loginStatus();
+    }
     case 'status':
       return {
         version: CLIENT_VERSION,

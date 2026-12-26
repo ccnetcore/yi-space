@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import type { TerminalRecord } from '../shared/workbench';
 import { WorkspaceTabs, type WorkTab } from './workspace-tabs';
 import { dockTab, emptyLayout, groups, resizeSplit, syncLayout, type DockLayout, type DockNode, type DockSide } from './workspace-layout';
+import { trackLearning } from './learning-tracker';
 
 const tabType = 'application/x-yispace-tabs';
 const storageKey = 'yispace.workspace.tab-layout.v1';
@@ -170,6 +171,9 @@ export function WorkspaceDock({ tabs, selected, open, close, rename, archiveSess
     if (next === layout) return;
     if (before && tab.record && byKey.get(before)?.record) reorderSessions(key, before);
     setSaved(next);
+    if (side !== 'center' && groups(next.root).length > 1) {
+      trackLearning('workspace_multi_window');
+    }
     open(tab);
   }
 

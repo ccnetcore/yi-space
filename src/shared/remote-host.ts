@@ -77,14 +77,55 @@ export function validateWebPassword(password: string): { ok: true } | { ok: fals
   return { ok: true };
 }
 
+export const WEB_CONTACT_URL = 'https://yispace.chat/#contact';
+
 export interface ParsedWebInviteLink {
   origin?: string;
   invite: string;
 }
 
+export interface ParsedPairLink {
+  url?: string;
+  code: string;
+}
+
+export type YiSpaceDeepLink =
+  | {
+      kind: 'web';
+      raw: string;
+      origin?: string;
+      invite: string;
+    }
+  | {
+      kind: 'pair';
+      raw: string;
+      url?: string;
+      code: string;
+    };
+
+function readUrlParam(params: URLSearchParams, keys: string[]): string {
+  for (const key of keys) {
+    const value = params.get(key)?.trim();
+    if (value) return value;
+  }
+  return '';
+}
+
+function extractHashParams(parsed: URL): URLSearchParams {
+  return parsed.hash.startsWith('#')
+    ? new URLSearchParams(parsed.hash.slice(1).replace(/^\?/, ''))
+    : new URLSearchParams();
+}
+
+function getYiSpaceAction(parsed: URL): string {
+  const host = parsed.hostname.toLowerCase();
+  if (host) return host;
+  return parsed.pathname.replace(/^\/+/, '').split('/')[0]?.toLowerCase() ?? '';
+}
+
 export function parseWebInviteLink(raw: string): ParsedWebInviteLink | null {
   const trimmed = raw.trim();
-  if (!trimmed) return null;
+  if (!trimmed || trimmed.length > 4096) return null;
   const urlMatch = trimmed.match(/(?:yispace|https?|wss?):\/\/[^\s]+/i);
   const candidate = urlMatch ? urlMatch[0].replace(/[),.;'"\u3002\uff0c\uff1b]+$/, '') : trimmed;
 
@@ -95,29 +136,20 @@ export function parseWebInviteLink(raw: string): ParsedWebInviteLink | null {
     return null;
   }
 
-  const readParam = (params: URLSearchParams, keys: string[]) => {
-    for (const key of keys) {
-      const value = params.get(key)?.trim();
-      if (value) return value;
-    }
-    return '';
-  };
-
-  const hashParams = parsed.hash.startsWith('#')
-    ? new URLSearchParams(parsed.hash.slice(1).replace(/^\?/, ''))
-    : new URLSearchParams();
-
+  const hashParams = extractHashParams(parsed);
   const invite =
-    readParam(parsed.searchParams, ['code', 'invite', 'token', 'auth', 'key']) ||
-    readParam(hashParams, ['code', 'invite', 'token', 'auth', 'key']);
+    readUrlParam(parsed.searchParams, ['code', 'invite', 'token', 'auth', 'key']) ||
+    readUrlParam(hashParams, ['code', 'invite', 'token', 'auth', 'key']);
 
   if (!invite) return null;
 
   const scheme = parsed.protocol.toLowerCase();
   if (scheme === 'yispace:') {
+    const action = getYiSpaceAction(parsed);
+    if (action && action !== 'web') return null;
     const rawOrigin =
-      readParam(parsed.searchParams, ['url', 'origin', 'server', 'host']) ||
-      readParam(hashParams, ['url', 'origin', 'server', 'host']);
+      readUrlParam(parsed.searchParams, ['url', 'origin', 'server', 'host']) ||
+      readUrlParam(hashParams, ['url', 'origin', 'server', 'host']);
     return {
       origin: rawOrigin || undefined,
       invite,
@@ -126,7 +158,7 @@ export function parseWebInviteLink(raw: string): ParsedWebInviteLink | null {
 
   if (scheme === 'https:' || scheme === 'http:' || scheme === 'wss:' || scheme === 'ws:') {
     const rawOrigin =
-      readParam(parsed.searchParams, ['url', 'origin', 'server']) ||
+      readUrlParam(parsed.searchParams, ['url', 'origin', 'server']) ||
       `${scheme === 'wss:' ? 'https:' : scheme === 'ws:' ? 'http:' : scheme}//${parsed.host}`;
     return {
       origin: rawOrigin,
@@ -134,6 +166,88 @@ export function parseWebInviteLink(raw: string): ParsedWebInviteLink | null {
     };
   }
 
+  return null;
+}
+
+export function parsePairLink(raw: string): ParsedPairLink | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 4096) return null;
+  const linkMatch = trimmed.match(/yispace:\/\/pair\/?(?:\?[^\s]+|#[^\s]+)/i);
+  if (linkMatch) {
+    const candidate = linkMatch[0].replace(/[),.;'"\u3002\uff0c\uff1b]+$/, '');
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol.toLowerCase() !== 'yispace:' || getYiSpaceAction(parsed) !== 'pair') return null;
+      const hashParams = extractHashParams(parsed);
+      const url =
+        readUrlParam(parsed.searchParams, ['url', 'host', 'address']) ||
+        readUrlParam(hashParams, ['url', 'host', 'address']);
+      const code =
+        readUrlParam(parsed.searchParams, ['code', 'pairingCode', 'token']) ||
+        readUrlParam(hashParams, ['code', 'pairingCode', 'token']);
+      if (!code) return null;
+      return {
+        url: url || undefined,
+        code,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { code?: unknown; url?: unknown };
+      const code = typeof parsed.code === 'string' ? parsed.code.trim() : '';
+      const url = typeof parsed.url === 'string' ? parsed.url.trim() : '';
+      if (code) {
+        return {
+          url: url || undefined,
+          code,
+        };
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
+export function parseYiSpaceDeepLink(raw: string): YiSpaceDeepLink | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 4096) return null;
+  if (!/^yispace:\/\/[^\s]+$/i.test(trimmed)) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol.toLowerCase() !== 'yispace:') return null;
+  const action = getYiSpaceAction(parsed);
+  if (action === 'web') {
+    const web = parseWebInviteLink(trimmed);
+    if (!web) return null;
+    return {
+      kind: 'web',
+      raw: trimmed,
+      origin: web.origin,
+      invite: web.invite,
+    };
+  }
+  if (action === 'pair') {
+    const pair = parsePairLink(trimmed);
+    if (!pair) return null;
+    return {
+      kind: 'pair',
+      raw: trimmed,
+      url: pair.url,
+      code: pair.code,
+    };
+  }
   return null;
 }
 

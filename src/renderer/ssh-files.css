@@ -1,0 +1,146 @@
+.ssh-files {
+  padding: 9px 8px;
+}
+.ssh-files header {
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.ssh-files header strong,
+.ssh-tools,
+.ssh-address,
+.ssh-file-row,
+.ssh-file-status,
+.ssh-file-error {
+  display: flex;
+  align-items: center;
+}
+.ssh-files header strong {
+  gap: 5px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 0 3px;
+}
+.ssh-files .icon-button,
+.ssh-files .ssh-more,
+.ssh-address button {
+  padding: 4px;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+}
+.ssh-files button:hover:not(:disabled),
+.ssh-file-row:hover,
+.ssh-file-row:focus-within {
+  background: var(--hover);
+  color: var(--text);
+}
+.ssh-address {
+  gap: 3px;
+  margin-bottom: 5px;
+}
+.ssh-files .ssh-address .workspace-search {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  padding-right: 2px;
+}
+.ssh-address input,
+.ssh-file-form textarea {
+  font-family: var(--font-mono, monospace);
+}
+.ssh-files .tree-scroll {
+  margin-top: 3px;
+  min-height: 0;
+}
+.ssh-file-row {
+  border-radius: 5px;
+  position: relative;
+}
+.ssh-file-row .tree-entry {
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+}
+.ssh-file-row small {
+  color: var(--muted);
+  font-size: 0.64rem;
+  margin: 0 4px;
+  white-space: nowrap;
+}
+.ssh-file-row .ssh-more {
+  display: none;
+}
+.ssh-file-row:is(:hover, :focus-within) .ssh-more {
+  display: flex;
+}
+.ssh-file-row:is(:hover, :focus-within) small {
+  display: none;
+}
+.ssh-files.is-dropping {
+  outline: 1px dashed var(--accent);
+  outline-offset: -4px;
+}
+.ssh-file-row.drop-target,
+.ssh-files.is-dropping .ssh-file-status {
+  background: var(--subtle);
+  color: var(--accent);
+}
+.ssh-file-status {
+  border-top: 1px solid var(--line);
+  padding: 8px 3px 1px;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 0.69rem;
+}
+.ssh-file-status svg {
+  flex: none;
+}
+.ssh-file-status span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ssh-file-error,
+.ssh-file-form [role='alert'] {
+  color: var(--danger);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+.ssh-file-error {
+  justify-content: space-between;
+  max-height: 100px;
+  overflow: auto;
+}
+.ssh-file-form small {
+  overflow-wrap: anywhere;
+}
+.ssh-install-command {
+  display: block;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--subtle);
+  user-select: all;
+}
+.ssh-archive-formats {
+  display: flex;
+  gap: 6px;
+  margin-top: -10px;
+}
+.ssh-archive-formats button {
+  font-size: 0.78rem;
+  padding: 5px 12px;
+}
+.ssh-archive-formats button[aria-pressed='true'] {
+  background: var(--subtle);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+.ssh-file-form textarea {
+  height: 55vh;
+  resize: vertical;
+  white-space: pre;
+  tab-size: 4;
+  line-height: 1.55;
+  font-size: 0.85rem;
+}

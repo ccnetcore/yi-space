@@ -7,7 +7,9 @@ import { webChat } from '../src/main/remote/web-chat';
 import {
   DEFAULT_WEB_ORIGIN,
   generateWebPassword,
+  parsePairLink,
   parseWebInviteLink,
+  parseYiSpaceDeepLink,
   type WebLicense,
   validateWebPassword,
 } from '../src/shared/remote-host';
@@ -96,6 +98,45 @@ describe('YiSpace Web desktop publisher', () => {
       invite: 'hash789',
     });
     expect(parseWebInviteLink('plain-code-only')).toBeNull();
+    expect(
+      parseWebInviteLink(
+        'yispace://pair?url=ws%3A%2F%2F192.168.1.3%3A17788%2Fyispace%2Fws&code=MS3D-KY6A-89BB-TUGF-L4AQ',
+      ),
+    ).toBeNull();
+
+    expect(
+      parseYiSpaceDeepLink('yispace://web?url=https%3A%2F%2Fyispace.chat&code=NBKnsAlXrFdOWQL11jLO0aSfWPypOUIn'),
+    ).toEqual({
+      kind: 'web',
+      raw: 'yispace://web?url=https%3A%2F%2Fyispace.chat&code=NBKnsAlXrFdOWQL11jLO0aSfWPypOUIn',
+      origin: 'https://yispace.chat',
+      invite: 'NBKnsAlXrFdOWQL11jLO0aSfWPypOUIn',
+    });
+    expect(
+      parseYiSpaceDeepLink('yispace://web/?url=https%3A%2F%2Fyispace.chat&code=d7eAsm9XE8yhrlJkWGOsCTii9Zw1M7gt'),
+    ).toEqual({
+      kind: 'web',
+      raw: 'yispace://web/?url=https%3A%2F%2Fyispace.chat&code=d7eAsm9XE8yhrlJkWGOsCTii9Zw1M7gt',
+      origin: 'https://yispace.chat',
+      invite: 'd7eAsm9XE8yhrlJkWGOsCTii9Zw1M7gt',
+    });
+    expect(
+      parseYiSpaceDeepLink(
+        'yispace://pair?url=ws%3A%2F%2F192.168.1.3%3A17788%2Fyispace%2Fws&code=MS3D-KY6A-89BB-TUGF-L4AQ',
+      ),
+    ).toEqual({
+      kind: 'pair',
+      raw: 'yispace://pair?url=ws%3A%2F%2F192.168.1.3%3A17788%2Fyispace%2Fws&code=MS3D-KY6A-89BB-TUGF-L4AQ',
+      url: 'ws://192.168.1.3:17788/yispace/ws',
+      code: 'MS3D-KY6A-89BB-TUGF-L4AQ',
+    });
+    expect(
+      parsePairLink('yispace://pair/?url=wss%3A%2F%2Fhost.example%2Fyispace%2Fws&code=MS3D-KY6A-89BB-TUGF-L4AQ'),
+    ).toEqual({
+      url: 'wss://host.example/yispace/ws',
+      code: 'MS3D-KY6A-89BB-TUGF-L4AQ',
+    });
+    expect(parseYiSpaceDeepLink('yispace://auth/callback#v=1')).toBeNull();
   });
 
   it('exposes only chat fields and pages messages without opening general RPC', async () => {

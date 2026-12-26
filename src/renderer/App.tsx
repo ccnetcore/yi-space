@@ -48,7 +48,7 @@ import {
 import { MessageMarkdown as Markdown } from './message-markdown';
 import remarkGfm from 'remark-gfm';
 import type { Agent, Attachment, Conversation, Message, Snapshot, Trace } from '../shared/types';
-import { formatHostAddress, type HostContext, type HostManagementSnapshot } from '../shared/remote-host';
+import { formatHostAddress, parseYiSpaceDeepLink, type HostContext, type HostManagementSnapshot, type YiSpaceDeepLink } from '../shared/remote-host';
 import { HostAvatar } from './host-avatar';
 import { liveStatuses, statusLabels } from '../shared/types';
 import { Avatar, IconButton, Modal, Empty, Badge, TaskResultBadge, AttachmentView, InteractionView, type Act } from './ui';
@@ -91,7 +91,7 @@ import './hosts.css';
 type Panel =
   | { type: 'agent'; id?: string }
   | { type: 'group'; id?: string; mode?: 'add' | 'remove' }
-  | { type: 'settings'; tab?: string; autoOpenPair?: boolean; rev?: number }
+  | { type: 'settings'; tab?: string; autoOpenPair?: boolean; deepLink?: { id: number; link: YiSpaceDeepLink }; rev?: number }
   | { type: 'memory'; agentId: string; conversationId?: string }
   | { type: 'task'; taskId?: string; runId?: string }
   | { type: 'desktopTask'; id: string }
@@ -180,6 +180,32 @@ export function App() {
   const [taskType, setTaskType] = useState<TaskType>('independent');
   const [taskSource, setTaskSource] = useState<TaskSource>('all');
   const [panel, setPanel] = useState<Panel>();
+  const [pendingDeepLink, setPendingDeepLink] = useState<YiSpaceDeepLink>();
+  const deepLinkSeqRef = useRef(0);
+  const openDeepLink = useCallback((rawUrl: string) => {
+    const parsed = parseYiSpaceDeepLink(rawUrl);
+    if (!parsed) return;
+    if (!stateRef.current?.settings.onboarded) {
+      setPendingDeepLink(parsed);
+      return;
+    }
+    autoOpenedLearningRef.current = true;
+    const id = ++deepLinkSeqRef.current;
+    setPanel({ type: 'settings', tab: 'hosts', deepLink: { id, link: parsed }, rev: Date.now() });
+  }, []);
+  useEffect(() => {
+    let disposed = false;
+    const unsubscribe = window.yispace.onDeepLink?.((url) => {
+      if (!disposed) openDeepLink(url);
+    });
+    void window.yispace.call<string | null>('deepLink.consume').then((url) => {
+      if (!disposed && url) openDeepLink(url);
+    }).catch(() => {});
+    return () => {
+      disposed = true;
+      unsubscribe?.();
+    };
+  }, [openDeepLink]);
   const [messageTarget, setMessageTarget] = useState<{ chatId: string; id: string }>();
   const finishLocate = useCallback(() => setMessageTarget(undefined), []);
   const [deletingTask, setDeletingTask] = useState(false);
@@ -201,13 +227,21 @@ export function App() {
       setAgentCard(undefined);
       return;
     }
+    if (pendingDeepLink) {
+      autoOpenedLearningRef.current = true;
+      const id = ++deepLinkSeqRef.current;
+      const link = pendingDeepLink;
+      setPendingDeepLink(undefined);
+      setPanel({ type: 'settings', tab: 'hosts', deepLink: { id, link }, rev: Date.now() });
+      return;
+    }
     if (!autoOpenedLearningRef.current) {
       autoOpenedLearningRef.current = true;
       if (!state.settings.learning?.accepted) {
         setPanel({ type: 'settings', tab: 'learning', rev: Date.now() });
       }
     }
-  }, [state, state?.settings.onboarded, state?.settings.learning?.accepted]);
+  }, [pendingDeepLink, state, state?.settings.onboarded, state?.settings.learning?.accepted]);
   useEffect(() => {
     if (!showMenu) return;
     const outside = (event: PointerEvent) => {
@@ -1114,6 +1148,7 @@ export function App() {
               initial={panel.tab}
               rev={panel.rev}
               autoOpenPair={panel.autoOpenPair}
+              deepLink={panel.deepLink}
               onClose={() => {
                 if (!importing && !deletingTask) setPanel(undefined);
               }}

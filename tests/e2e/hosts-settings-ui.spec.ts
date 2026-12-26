@@ -98,11 +98,34 @@ test('redesigned settings modal, host profile avatar/name, and grouped connectio
       }
     }
 
-    // Verify redesigned YiSpace Web two-group form (default URL, paste link, generated strong password)
+    // Verify redesigned YiSpace Web progressive form (default URL, aligned inputs, quick paste, security settings)
     await settings.getByRole('tab', { name: /YiSpace Web/ }).click();
     await expect(settings.getByText('服务配置')).toBeVisible();
-    await expect(settings.getByText('登录账号')).toBeVisible();
+    await expect(settings.getByText('Web 登录安全设置', { exact: true })).toHaveCount(0);
+    await expect(settings.getByRole('button', { name: '联系我们' })).toBeVisible();
     await expect(settings.getByLabel('服务地址')).toHaveValue('https://yispace.chat');
+
+    // Verify 服务地址 and Web 服务授权码 input boxes are vertically aligned
+    const serviceOriginBox = (await settings.getByLabel('服务地址').boundingBox())!;
+    const serviceInviteBox = (await settings.locator('.host-web-input-wrap').first().boundingBox())!;
+    expect(Math.abs(serviceOriginBox.y - serviceInviteBox.y)).toBeLessThanOrEqual(1.5);
+    expect(Math.abs(serviceOriginBox.height - serviceInviteBox.height)).toBeLessThanOrEqual(1.5);
+
+    // Quick manual paste is hidden until toggled, then auto-fills & reveals Web 登录安全设置
+    await expect(settings.getByLabel('粘贴授权链接')).toHaveCount(0);
+    await settings.getByRole('button', { name: '手动粘贴' }).click();
+    await settings.getByLabel('粘贴授权链接').fill('yispace://web?url=https%3A%2F%2Fyispace.chat&code=TestAuthCode123456');
+    await expect(settings.getByText('已自动识别服务地址与授权码')).toBeVisible();
+    await expect(settings.getByLabel('服务地址')).toHaveValue('https://yispace.chat');
+    await expect(settings.getByLabel('Web 服务授权码')).toHaveValue('TestAuthCode123456');
+    await expect(settings.getByText('Web 登录安全设置', { exact: true })).toBeVisible();
+
+    // Verify 登录用户名 and 登录密码 input boxes are vertically aligned
+    const usernameBox = (await settings.getByLabel('登录用户名').boundingBox())!;
+    const passwordWrapBox = (await settings.locator('.host-web-account-grid .host-web-input-wrap').boundingBox())!;
+    expect(Math.abs(usernameBox.y - passwordWrapBox.y)).toBeLessThanOrEqual(1.5);
+    expect(Math.abs(usernameBox.height - passwordWrapBox.height)).toBeLessThanOrEqual(1.5);
+
     const initialPwd = await settings.locator('.host-web-password-input').inputValue();
     expect(initialPwd.length).toBeGreaterThanOrEqual(12);
     expect(initialPwd).toMatch(/[A-Z]/);
@@ -112,10 +135,6 @@ test('redesigned settings modal, host profile avatar/name, and grouped connectio
     const regeneratedPwd = await settings.locator('.host-web-password-input').inputValue();
     expect(regeneratedPwd).not.toBe(initialPwd);
     expect(regeneratedPwd.length).toBeGreaterThanOrEqual(12);
-    await settings.getByLabel('粘贴授权链接').fill('yispace://web?url=https%3A%2F%2Fyispace.chat&code=TestAuthCode123456');
-    await expect(settings.getByText('已自动识别服务地址与授权码')).toBeVisible();
-    await expect(settings.getByLabel('服务地址')).toHaveValue('https://yispace.chat');
-    await expect(settings.getByLabel('Web 服务授权码')).toHaveValue('TestAuthCode123456');
 
     // Edit local host name + built-in avatar
     await settings.getByRole('button', { name: '修改信息' }).click();
@@ -169,7 +188,45 @@ test('redesigned settings modal, host profile avatar/name, and grouped connectio
     await settings.getByRole('button', { name: '应用外观', exact: true }).click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
 
-    // Close settings modal and inspect Host Switcher popover
+    // Verify Model Provider action buttons layout (Save button is not stretched oversized)
+    await settings.locator('aside').getByRole('button', { name: '模型供应商', exact: true }).click();
+    const saveBtnBox = (await settings.getByRole('button', { name: '保存配置', exact: true }).boundingBox())!;
+    const testBtnBox = (await settings.getByRole('button', { name: '测试连接', exact: true }).boundingBox())!;
+    const applyAllBtnBox = (await settings.getByRole('button', { name: '应用到全部 AI 伙伴', exact: true }).boundingBox())!;
+    expect(saveBtnBox.width).toBeLessThan(200);
+    expect(Math.abs(saveBtnBox.y - testBtnBox.y)).toBeLessThanOrEqual(2);
+    expect(Math.abs(testBtnBox.y - applyAllBtnBox.y)).toBeLessThanOrEqual(2);
+
+    // Close settings modal and test OS protocol deep links (yispace://web?... & yispace://pair?...)
+    await settings.getByRole('button', { name: '关闭面板' }).click();
+    await expect(settings).toHaveCount(0);
+
+    await app.evaluate(({ app: electronApp }) => {
+      electronApp.emit(
+        'second-instance',
+        {} as Electron.Event,
+        ['YiSpace.exe', 'yispace://web?url=https%3A%2F%2Fyispace.chat&code=NBKnsAlXrFdOWQL11jLO0aSfWPypOUIn'],
+        process.cwd(),
+      );
+    });
+    await expect(settings).toBeVisible();
+    await expect(settings.getByLabel('服务地址')).toHaveValue('https://yispace.chat');
+    await expect(settings.getByLabel('Web 服务授权码')).toHaveValue('NBKnsAlXrFdOWQL11jLO0aSfWPypOUIn');
+    await expect(settings.getByText('Web 登录安全设置', { exact: true })).toBeVisible();
+
+    await app.evaluate(({ app: electronApp }) => {
+      electronApp.emit(
+        'second-instance',
+        {} as Electron.Event,
+        ['YiSpace.exe', 'yispace://pair?url=ws%3A%2F%2F192.168.1.3%3A17788%2Fyispace%2Fws&code=MS3D-KY6A-89BB-TUGF-L4AQ'],
+        process.cwd(),
+      );
+    });
+    const deepPairModal = page.getByRole('dialog', { name: '配对其他YiSpace主机' });
+    await expect(deepPairModal).toBeVisible();
+    await expect(deepPairModal.getByLabel('主机地址')).toHaveValue('192.168.1.3:17788');
+    await expect(deepPairModal.getByLabel('20 位配对码')).toHaveValue('MS3D-KY6A-89BB-TUGF-L4AQ');
+    await deepPairModal.getByRole('button', { name: '取消' }).click();
     await settings.getByRole('button', { name: '关闭面板' }).click();
     await expect(settings).toHaveCount(0);
 

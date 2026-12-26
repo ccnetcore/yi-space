@@ -8,13 +8,21 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 if (process.platform !== 'linux' || process.arch !== 'x64' || !process.versions.node.startsWith('24.'))
   throw new Error('Build the Linux host package on Linux x64 with Node.js 24');
+
+const { version } = JSON.parse(readFileSync('package.json', 'utf8'));
+const name = `yispace-${version}-linux-x64`;
+const nodeBinary = realpathSync(process.execPath);
+const nodeLicense = resolve(dirname(nodeBinary), '../LICENSE');
+if (process.config.variables.node_shared || !readFileSync(nodeLicense, 'utf8').includes('Node.js'))
+  throw new Error('Build with the official standalone Node.js 24 Linux x64 distribution and its LICENSE');
 
 const vendor = 'node_modules/@openai/codex-linux-x64/vendor';
 const target = 'x86_64-unknown-linux-musl';
@@ -25,10 +33,13 @@ if (!readFileSync(adapter, 'utf8').includes('YISPACE_CHAT_ACP'))
 const output = resolve('.local/package');
 mkdirSync(output, { recursive: true });
 const staging = mkdtempSync(join(output, 'headless-build-'));
-const name = 'yispace-headless-linux-x64';
 const root = join(staging, name);
 try {
-  mkdirSync(root);
+  const node = join(root, 'nodejs/bin/node');
+  mkdirSync(dirname(node), { recursive: true });
+  copyFileSync(nodeBinary, node);
+  chmodSync(node, 0o755);
+  copyFileSync(nodeLicense, join(root, 'nodejs/LICENSE'));
   for (const file of ['package.json', 'package-lock.json', 'THIRD_PARTY_NOTICES.md'])
     copyFileSync(file, join(root, file));
   execFileSync('npm', ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], {
@@ -37,10 +48,11 @@ try {
   });
   execFileSync('npm', ['rebuild', 'node-pty', '--foreground-scripts'], { cwd: root, stdio: 'inherit' });
   execFileSync(
-    process.execPath,
+    node,
     [
       '-e',
       `
+    require('node:sqlite');
     const terminal = require('node-pty').spawn('/bin/sh', ['-c', 'printf PTY_OK']);
     let output = '';
     terminal.onData(data => { output += data; });
@@ -49,7 +61,6 @@ try {
     ],
     { cwd: root, stdio: 'inherit', timeout: 10000 },
   );
-  const { version } = JSON.parse(readFileSync('package.json', 'utf8'));
   writeFileSync(
     join(root, 'package.json'),
     JSON.stringify(
@@ -59,7 +70,7 @@ try {
         version,
         type: 'commonjs',
         main: 'dist/headless/headless.js',
-        scripts: { start: 'node dist/headless/headless.js' },
+        scripts: { start: './yispace-headless' },
       },
       null,
       2,
@@ -72,7 +83,7 @@ try {
   mkdirSync(join(root, 'codex-acp'));
   copyFileSync(adapter, join(root, 'codex-acp/index.mjs'));
   copyFileSync('node_modules/@agentclientprotocol/codex-acp/LICENSE', join(root, 'codex-acp/LICENSE'));
-  copyFileSync('docs/linux-headless.md', join(root, 'README.md'));
+  copyFileSync('yispace-skills/linux.md', join(root, 'README.md'));
   for (const file of ['yispace-headless', 'yispace', 'install.sh']) {
     const source = file === 'install.sh' ? 'scripts/install-linux.sh' : 'scripts/run-headless-linux.sh';
     writeFileSync(join(root, file), readFileSync(source, 'utf8').replaceAll('\r\n', '\n'));
@@ -89,22 +100,14 @@ try {
     stdio: 'inherit',
     env: { ...process.env, XDG_CONFIG_HOME: staging, YISPACE_CONFIG: '' },
   });
-  const artifact = 'yispace-linux-x64';
-  const archive = join(output, `${artifact}.tar.gz`);
+  const archive = join(output, `${name}.tar.gz`);
   const metadata = ['--mode=u+rwX,go+rX,go-w', '--owner=0', '--group=0', '--numeric-owner'];
   execFileSync('tar', [...metadata, '-czf', archive, '-C', staging, name], { stdio: 'inherit' });
   const digest = createHash('sha256');
   for await (const chunk of createReadStream(archive)) digest.update(chunk);
   const checksum = digest.digest('hex');
-  writeFileSync(`${archive}.sha256`, `${checksum}  ${artifact}.tar.gz\n`);
-  const installer = join(output, `${artifact}-install.sh`);
-  const script = readFileSync(join(root, 'install.sh'), 'utf8');
-  const marker = 'release_tag=\nrelease_sha256=\n';
-  if (!script.includes(marker)) throw new Error('Missing Linux installer release metadata');
-  writeFileSync(installer, script.replace(marker, `release_tag=v${version}\nrelease_sha256=${checksum}\n`));
-  chmodSync(installer, 0o755);
-  execFileSync('bash', ['-n', installer]);
-  console.log(archive, `${archive}.sha256`, installer);
+  writeFileSync(`${archive}.sha256`, `${checksum}  ${name}.tar.gz\n`);
+  console.log(archive, `${archive}.sha256`);
 } finally {
   rmSync(staging, { recursive: true, force: true });
 }

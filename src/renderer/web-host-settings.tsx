@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ClipboardPaste,
@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Link2,
   RefreshCw,
 } from 'lucide-react';
 import qrcode from 'qrcode-generator';
@@ -13,6 +14,7 @@ import { WebLicenseInfo } from './web-license-info';
 import { trackLearning } from './learning-tracker';
 import {
   DEFAULT_WEB_ORIGIN,
+  WEB_CONTACT_URL,
   generateWebPassword,
   parseWebInviteLink,
   validateWebPassword,
@@ -30,18 +32,27 @@ const labels: Record<WebHostStatus['status'], string> = {
   disabled: '授权已禁用',
 };
 
+export interface WebHostDeepLink {
+  id: number;
+  origin?: string;
+  invite: string;
+  raw: string;
+}
+
 interface Props {
   web: WebHostStatus;
   busy: boolean;
+  deepLink?: WebHostDeepLink;
   callHost: (method: string, input?: unknown, successText?: string) => Promise<unknown>;
   copyText: (value: string, label: string) => Promise<void>;
 }
 
-export function WebHostSettings({ web, busy, callHost, copyText }: Props) {
+export function WebHostSettings({ web, busy, deepLink, callHost, copyText }: Props) {
   const isConfigured = Boolean(web.origin);
   const [editing, setEditing] = useState(false);
   const [forgetting, setForgetting] = useState(false);
 
+  const [showManualPaste, setShowManualPaste] = useState(false);
   const [linkText, setLinkText] = useState('');
   const [parsedOk, setParsedOk] = useState(false);
   const [pasteError, setPasteError] = useState('');
@@ -54,9 +65,30 @@ export function WebHostSettings({ web, busy, callHost, copyText }: Props) {
   const [passwordDraft, setPasswordDraft] = useState(() => (web.origin ? '' : generateWebPassword()));
   const [showPassword, setShowPassword] = useState(true);
   const [savedPassword, setSavedPassword] = useState('');
+  const handledDeepLinkId = useRef(0);
 
   const showForm = editing || !isConfigured;
   const isEditingExisting = editing && isConfigured;
+  const serviceReady = Boolean(origin.trim()) && (isEditingExisting || Boolean(invite.trim()));
+
+  useEffect(() => {
+    if (!deepLink || handledDeepLinkId.current === deepLink.id) return;
+    handledDeepLinkId.current = deepLink.id;
+    if (isConfigured) {
+      setEditing(true);
+      setUsername((prev) => prev || web.username || '');
+      setPasswordDraft('');
+    } else {
+      setPasswordDraft((prev) => prev || generateWebPassword());
+    }
+    setForgetting(false);
+    setShowManualPaste(false);
+    setLinkText(deepLink.raw);
+    if (deepLink.origin) setOrigin(deepLink.origin);
+    setInvite(deepLink.invite);
+    setParsedOk(true);
+    setPasteError('');
+  }, [deepLink, isConfigured, web.username]);
 
   const qr = useMemo(() => {
     if (!web.address) return '';
@@ -84,6 +116,7 @@ export function WebHostSettings({ web, busy, callHost, copyText }: Props) {
 
   function resetForm() {
     setEditing(false);
+    setShowManualPaste(false);
     setLinkText('');
     setParsedOk(false);
     setPasteError('');
@@ -122,12 +155,18 @@ export function WebHostSettings({ web, busy, callHost, copyText }: Props) {
     try {
       const text = await window.yispace.call<string>('clipboard.readText');
       if (!text?.trim()) {
+        setShowManualPaste(true);
         setPasteError('剪贴板为空，请先复制服务端生成的授权链接');
         return;
       }
       setLinkText(text.trim());
-      applyLink(text, false);
+      if (applyLink(text, false)) {
+        setShowManualPaste(false);
+      } else {
+        setShowManualPaste(true);
+      }
     } catch {
+      setShowManualPaste(true);
       setPasteError('无法读取剪贴板，请手动粘贴到下方输入框');
     }
   }
@@ -153,6 +192,7 @@ export function WebHostSettings({ web, busy, callHost, copyText }: Props) {
     if (!result) return;
     trackLearning('web_paired');
     setEditing(false);
+    setShowManualPaste(false);
     setLinkText('');
     setParsedOk(false);
     setPasteError('');
@@ -172,9 +212,8 @@ export function WebHostSettings({ web, busy, callHost, copyText }: Props) {
 
   const canSubmit =
     !busy &&
-    Boolean(origin.trim()) &&
+    serviceReady &&
     Boolean(username.trim()) &&
-    (isEditingExisting || Boolean(invite.trim())) &&
     (isEditingExisting && !passwordDraft ? true : Boolean(passwordValidation?.ok));
 
   return (
@@ -220,32 +259,51 @@ export function WebHostSettings({ web, busy, callHost, copyText }: Props) {
           <div className="host-web-group">
             <div className="host-web-group-head">
               <span className="host-web-group-title">服务配置</span>
-              <button
-                type="button"
-                className="host-paste-btn"
-                disabled={busy}
-                onClick={() => void pasteFromClipboard()}
-              >
-                <ClipboardPaste size={13} aria-hidden="true" />
-                从剪贴板粘贴链接
-              </button>
+              <div className="host-web-quick-actions">
+                <button
+                  type="button"
+                  className="host-paste-btn"
+                  disabled={busy}
+                  onClick={() => void pasteFromClipboard()}
+                >
+                  <ClipboardPaste size={13} aria-hidden="true" />
+                  从剪贴板粘贴链接
+                </button>
+                <button
+                  type="button"
+                  className="host-paste-toggle-btn"
+                  disabled={busy}
+                  aria-expanded={showManualPaste}
+                  onClick={() => {
+                    setShowManualPaste((open) => !open);
+                    setPasteError('');
+                  }}
+                >
+                  <Link2 size={12} aria-hidden="true" />
+                  {showManualPaste ? '收起' : '手动粘贴'}
+                </button>
+              </div>
             </div>
 
-            <div className="host-web-paste-row">
-              <input
-                type="text"
-                aria-label="粘贴授权链接"
-                placeholder="粘贴服务端生成的链接自动填入（如 yispace://web?...）"
-                value={linkText}
-                onChange={(event) => handleLinkInput(event.target.value)}
-              />
-              {parsedOk && (
-                <div className="host-parsed-ok">
-                  <Check size={14} aria-hidden="true" /> 已自动识别服务地址与授权码
-                </div>
-              )}
-              {pasteError && <div className="host-web-field-error">{pasteError}</div>}
-            </div>
+            {showManualPaste && (
+              <div className="host-web-paste-row">
+                <input
+                  type="text"
+                  autoFocus
+                  aria-label="粘贴授权链接"
+                  placeholder="快捷导入：粘贴 yispace://web?... 链接自动填充下方字段"
+                  value={linkText}
+                  onChange={(event) => handleLinkInput(event.target.value)}
+                />
+              </div>
+            )}
+
+            {parsedOk && (
+              <div className="host-parsed-ok">
+                <Check size={14} aria-hidden="true" /> 已自动识别服务地址与授权码
+              </div>
+            )}
+            {pasteError && <div className="host-web-field-error">{pasteError}</div>}
 
             <div className="host-web-grid">
               <label>
@@ -295,98 +353,119 @@ export function WebHostSettings({ web, busy, callHost, copyText }: Props) {
                     {showInvite ? <EyeOff size={14} /> : <Eye size={14} />}
                   </button>
                 </div>
+                <span className="host-web-field-hint">
+                  <span>授权码来源请通过官网获取</span>
+                  <button
+                    type="button"
+                    className="host-web-inline-link"
+                    onClick={() => void callHost('link.open', WEB_CONTACT_URL)}
+                  >
+                    联系我们
+                    <ExternalLink size={11} aria-hidden="true" />
+                  </button>
+                </span>
               </label>
             </div>
           </div>
 
-          {/* Group 2: 登录用户名 + 登录密码 */}
-          <div className="host-web-group">
-            <div className="host-web-group-head">
-              <span className="host-web-group-title">登录账号</span>
-            </div>
+          {/* Group 2: Web 登录安全设置（填完服务地址和授权码后展示） */}
+          {serviceReady ? (
+            <div className="host-web-group">
+              <div className="host-web-group-head">
+                <span className="host-web-group-title">Web 登录安全设置</span>
+              </div>
 
-            <div className="host-web-grid host-web-account-grid">
-              <label>
-                登录用户名
-                <input
-                  required
-                  type="text"
-                  maxLength={64}
-                  autoComplete="off"
-                  placeholder="填写网页登录用户名"
-                  value={username}
-                  onChange={(event) => setUsername(event.target.value)}
-                />
-              </label>
-              <label>
-                登录密码
-                <div className="host-web-input-wrap">
+              <div className="host-web-grid host-web-account-grid">
+                <label>
+                  登录用户名
                   <input
-                    required={!isEditingExisting}
-                    type={showPassword ? 'text' : 'password'}
+                    required
+                    type="text"
+                    maxLength={64}
                     autoComplete="off"
-                    maxLength={128}
-                    className="host-web-password-input"
-                    placeholder={isEditingExisting ? '留空保持当前密码' : '12 位以上，含大小写与特殊字符'}
-                    value={passwordDraft}
-                    onChange={(event) => setPasswordDraft(event.target.value)}
+                    placeholder="填写网页登录用户名"
+                    value={username}
+                    onChange={(event) => setUsername(event.target.value)}
                   />
-                  <button
-                    type="button"
-                    className="host-web-input-btn"
-                    title={showPassword ? '隐藏密码' : '显示密码'}
-                    aria-label={showPassword ? '隐藏密码' : '显示密码'}
-                    onClick={() => setShowPassword((visible) => !visible)}
-                  >
-                    {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
-                  </button>
-                  <button
-                    type="button"
-                    className="host-web-input-btn"
-                    title="重新生成强密码"
-                    aria-label="重新生成密码"
-                    onClick={() => {
-                      setPasswordDraft(generateWebPassword());
-                      setShowPassword(true);
-                    }}
-                  >
-                    <RefreshCw size={14} />
-                  </button>
-                  {passwordDraft && (
+                </label>
+                <label>
+                  登录密码
+                  <div className="host-web-input-wrap">
+                    <input
+                      required={!isEditingExisting}
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="off"
+                      maxLength={128}
+                      className="host-web-password-input"
+                      placeholder={isEditingExisting ? '留空保持当前密码' : '12 位以上，含大小写与特殊字符'}
+                      value={passwordDraft}
+                      onChange={(event) => setPasswordDraft(event.target.value)}
+                    />
                     <button
                       type="button"
                       className="host-web-input-btn"
-                      title="复制密码"
-                      aria-label="复制密码"
-                      onClick={() => void copyText(passwordDraft, '已复制登录密码')}
+                      title={showPassword ? '隐藏密码' : '显示密码'}
+                      aria-label={showPassword ? '隐藏密码' : '显示密码'}
+                      onClick={() => setShowPassword((visible) => !visible)}
                     >
-                      <Copy size={14} />
+                      {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
                     </button>
+                    <button
+                      type="button"
+                      className="host-web-input-btn"
+                      title="重新生成强密码"
+                      aria-label="重新生成密码"
+                      onClick={() => {
+                        setPasswordDraft(generateWebPassword());
+                        setShowPassword(true);
+                      }}
+                    >
+                      <RefreshCw size={14} />
+                    </button>
+                    {passwordDraft && (
+                      <button
+                        type="button"
+                        className="host-web-input-btn"
+                        title="复制密码"
+                        aria-label="复制密码"
+                        onClick={() => void copyText(passwordDraft, '已复制登录密码')}
+                      >
+                        <Copy size={14} />
+                      </button>
+                    )}
+                  </div>
+                  {passwordValidation ? (
+                    <span className={`host-web-password-hint ${passwordValidation.ok ? 'ok' : 'invalid'}`}>
+                      {passwordValidation.ok
+                        ? `已生成强密码（${passwordDraft.length} 位，可直接修改）`
+                        : passwordValidation.message}
+                    </span>
+                  ) : (
+                    <span className="host-web-password-hint">留空保持当前密码，或点击右侧刷新重新生成</span>
                   )}
-                </div>
-                {passwordValidation ? (
-                  <span className={`host-web-password-hint ${passwordValidation.ok ? 'ok' : 'invalid'}`}>
-                    {passwordValidation.ok
-                      ? `已生成强密码（${passwordDraft.length} 位，可直接修改）`
-                      : passwordValidation.message}
-                  </span>
-                ) : (
-                  <span className="host-web-password-hint">留空保持当前密码，或点击右侧刷新重新生成</span>
-                )}
-              </label>
+                </label>
+              </div>
             </div>
-          </div>
+          ) : (
+            <p className="host-web-step-hint">
+              请先填写服务地址和 Web 服务授权码，完成后即可配置 Web 登录安全设置。
+            </p>
+          )}
 
-          <div className="host-web-form-footer">
-            {isEditingExisting && (
-              <button type="button" className="settings-subtle-btn" disabled={busy} onClick={resetForm}>
-                取消
-              </button>
-            )}
-            <button type="submit" className="host-accent-btn" disabled={!canSubmit}>
-              {busy ? '正在连接…' : '保存并连接'}
-            </button>
-          </div>
+          {(serviceReady || isEditingExisting) && (
+            <div className="host-web-form-footer">
+              {isEditingExisting && (
+                <button type="button" className="settings-subtle-btn" disabled={busy} onClick={resetForm}>
+                  取消
+                </button>
+              )}
+              {serviceReady && (
+                <button type="submit" className="host-accent-btn" disabled={!canSubmit}>
+                  {busy ? '正在连接…' : '保存并连接'}
+                </button>
+              )}
+            </div>
+          )}
         </form>
       ) : (
         <div className="host-web-connected">
@@ -499,6 +578,7 @@ export function WebHostSettings({ web, busy, callHost, copyText }: Props) {
                 setUsername(web.username ?? '');
                 setInvite('');
                 setPasswordDraft('');
+                setShowManualPaste(false);
                 setLinkText('');
                 setParsedOk(false);
                 setPasteError('');

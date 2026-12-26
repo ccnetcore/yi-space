@@ -160,7 +160,7 @@ describe('YiSpace Web work sessions', () => {
     await invoke('approve', { requestId: 'approval', optionId: 'no' });
     await invoke('answer', { requestId: 'ask', answers: { field: 'name' } });
     await invoke('configure', { configId: 'model', value: 'demo' });
-    expect(latest.modelGroups).toEqual([
+    expect(latest).toHaveProperty('modelGroups', [
       { label: '本地工具模型库', models: [{ id: 'demo', name: 'Demo' }] },
     ]);
     await invoke('send', { text: 'hello', files: [{ name: 'test.txt', data: 'YQ==' }] });

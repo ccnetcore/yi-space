@@ -43,6 +43,7 @@ import { ReasoningSelect } from './reasoning-select';
 import { engineIds, type WorkEngine } from '../shared/work-engines';
 import { UpdatePanel } from './update-panel';
 import { HostsSettings } from './hosts-settings';
+import type { YiSpaceDeepLink } from '../shared/remote-host';
 import { AiToolsSettings } from './ai-tools-settings';
 import { SshSettings } from './ssh-settings';
 import { SshMark } from './ssh-ui';
@@ -282,35 +283,56 @@ export function ProviderForm({
           </small>
         </label>
       )}
-      <div className="row">
-        <button
-          type="button"
-          disabled={busy || !model || !hasKey || !base.trim()}
-          onClick={async () => {
-            setBusy(true);
-            const result = await act('provider.test', { baseUrl: base, model, apiKey: key || undefined });
-            setBusy(false);
-            if (result) setMessage(`${result.ok ? '✓' : '×'} ${result.detail}`);
-          }}
-        >
-          <ShieldCheck size={16} />
-          {t('provider.testConnection')}
-        </button>
-        <button className="primary" disabled={busy || (first && (!hasKey || !model.trim()))} type="submit">
-          {busy ? t('common.pleaseWait') : first ? t('provider.saveAndEnter') : t('provider.saveConfig')}
-        </button>
-        {!first && (
+      {first ? (
+        <div className="row">
           <button
             type="button"
-            disabled={busy || !agentCount}
-            onClick={() => setShowAgentModels(true)}
-            title={t('provider.applyAllAgentsTitle')}
+            disabled={busy || !model || !hasKey || !base.trim()}
+            onClick={async () => {
+              setBusy(true);
+              const result = await act('provider.test', { baseUrl: base, model, apiKey: key || undefined });
+              setBusy(false);
+              if (result) setMessage(`${result.ok ? '✓' : '×'} ${result.detail}`);
+            }}
           >
-            <Users size={16} />
-            {t('provider.applyAllAgents')}
+            <ShieldCheck size={16} />
+            {t('provider.testConnection')}
           </button>
-        )}
-      </div>
+          <button className="primary" disabled={busy || !hasKey || !model.trim()} type="submit">
+            {busy ? t('common.pleaseWait') : t('provider.saveAndEnter')}
+          </button>
+        </div>
+      ) : (
+        <div className="provider-actions-bar">
+          <div className="provider-actions-secondary">
+            <button
+              type="button"
+              disabled={busy || !model || !hasKey || !base.trim()}
+              onClick={async () => {
+                setBusy(true);
+                const result = await act('provider.test', { baseUrl: base, model, apiKey: key || undefined });
+                setBusy(false);
+                if (result) setMessage(`${result.ok ? '✓' : '×'} ${result.detail}`);
+              }}
+            >
+              <ShieldCheck size={15} />
+              {t('provider.testConnection')}
+            </button>
+            <button
+              type="button"
+              disabled={busy || !agentCount}
+              onClick={() => setShowAgentModels(true)}
+              title={t('provider.applyAllAgentsTitle')}
+            >
+              <Users size={15} />
+              {t('provider.applyAllAgents')}
+            </button>
+          </div>
+          <button className="primary provider-save-btn" disabled={busy} type="submit">
+            {busy ? t('common.pleaseWait') : t('provider.saveConfig')}
+          </button>
+        </div>
+      )}
       {!first && showAgentModels && (
         <AgentModelsDialog
           initialModel={model.trim() || p.defaultModel}
@@ -335,7 +357,7 @@ export function ProviderForm({
           {t('login.skipLogin')}
         </button>
       ) : (
-        <>
+        <div className="provider-danger-zone">
           <p className="muted single-line" title={t('provider.switchProviderHintTitle')}>
             {t('provider.switchProviderHint')}
           </p>
@@ -351,7 +373,7 @@ export function ProviderForm({
           >
             {t('provider.logoutAndClear')}
           </button>
-        </>
+        </div>
       )}
       {first && state.settings.signedOut && (
         <small className="single-line">{t('login.signedOutProviderNotice')}</small>
@@ -928,6 +950,7 @@ export function SettingsPanel({
   initial = 'appearance',
   rev,
   autoOpenPair = false,
+  deepLink,
   onClose,
 }: {
   state: Snapshot;
@@ -935,6 +958,7 @@ export function SettingsPanel({
   initial?: string;
   rev?: number;
   autoOpenPair?: boolean;
+  deepLink?: { id: number; link: YiSpaceDeepLink };
   onClose?: () => void;
 }) {
   const { locale, setLocale, t, translateText } = useI18n();
@@ -1029,7 +1053,7 @@ export function SettingsPanel({
           )}
           {tab === 'ssh' && <SshSettings servers={state.settings.sshServers} remote={state.hostContext?.mode === 'remote'} />}
           {tab === 'provider' && <ProviderForm state={state} act={act} />}
-          {tab === 'hosts' && <HostsSettings autoOpenPair={autoOpenPair} />}
+          {tab === 'hosts' && <HostsSettings autoOpenPair={autoOpenPair} deepLink={deepLink} />}
           {tab === 'desktopAcp' && (
             <AiToolsSettings
               defaults={settings.desktopAcpDefaults}

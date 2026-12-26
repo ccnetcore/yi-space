@@ -13,6 +13,7 @@ import {
 import { join, resolve } from 'node:path';
 import { existsSync } from 'node:fs';
 import { Service } from './service';
+import { disposeSshDrags, sshFiles } from './ssh-files';
 import { resolveDataRoot } from './data-paths';
 import { Diagnostics, errorContext } from './diagnostics';
 import { CLIENT_USER_AGENT, clientRequestHeaders, configureClientUserAgent } from '../shared/client-identity';
@@ -20,6 +21,7 @@ import { isYiSpaceCallback } from './yxai-auth';
 import { needsAdministratorInstall } from './windows-install';
 import { releasePage } from './release-source';
 import { HostManager } from './remote/host-manager';
+import { parseYiSpaceDeepLink } from '../shared/remote-host';
 import { normalizeLocale, setLocale, t } from '../shared/i18n';
 
 let window: BrowserWindow | null = null;
@@ -29,6 +31,8 @@ let hostManager: HostManager | undefined;
 let quitting = false;
 let noticed = false;
 let changedTimer: NodeJS.Timeout | undefined;
+let pendingDeepLink: string | undefined = process.argv.find((arg) => Boolean(parseYiSpaceDeepLink(arg)));
+let rendererDeepLinkReady = false;
 const dataRoot = resolveDataRoot(app.getPath('home'));
 app.setName('YiSpace');
 app.setAppUserModelId('cn.yispace.desktop');
@@ -54,17 +58,30 @@ const receiveAuthCallback = (url: string) => {
   // A callback is only valid while this running instance owns the matching private key.
   if (service) void service.authorization.receive(url).catch(() => {});
 };
+const receiveProtocolUrl = (url: string) => {
+  if (isYiSpaceCallback(url)) {
+    receiveAuthCallback(url);
+    return;
+  }
+  if (!parseYiSpaceDeepLink(url)) return;
+  showMainWindow();
+  if (rendererDeepLinkReady && window && !window.isDestroyed()) {
+    window.webContents.send('yispace:deep-link', url);
+  } else {
+    pendingDeepLink = url;
+  }
+};
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', (_event, argv) => {
     showMainWindow();
-    const callback = argv.find(isYiSpaceCallback);
-    if (callback) receiveAuthCallback(callback);
+    const protocolUrl = argv.find((arg) => isYiSpaceCallback(arg) || Boolean(parseYiSpaceDeepLink(arg)));
+    if (protocolUrl) receiveProtocolUrl(protocolUrl);
   });
   app.on('open-url', (event, url) => {
     event.preventDefault();
-    receiveAuthCallback(url);
+    receiveProtocolUrl(url);
   });
   app
     .whenReady()
@@ -130,6 +147,12 @@ if (!app.requestSingleInstanceLock()) {
       session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
       window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
       window.webContents.on('will-navigate', (event) => event.preventDefault());
+      window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+        if (isMainFrame && !isInPlace) rendererDeepLinkReady = false;
+      });
+      window.on('closed', () => {
+        rendererDeepLinkReady = false;
+      });
       window.once('ready-to-show', () => window?.show());
       const isWindowActive = () =>
         !!window &&
@@ -221,6 +244,12 @@ if (!app.requestSingleInstanceLock()) {
           return { ok: false, error: 'IPC 来源不允许' };
         if (typeof method !== 'string' || method.length > 80) return { ok: false, error: '无效操作' };
         try {
+          if (method === 'deepLink.consume') {
+            rendererDeepLinkReady = true;
+            const next = pendingDeepLink ?? null;
+            pendingDeepLink = undefined;
+            return { ok: true, value: next };
+          }
           if (method === 'window.active') return { ok: true, value: isWindowActive() };
           if (method === 'notification.send') {
             const payload = (input && typeof input === 'object' ? input : {}) as {
@@ -262,6 +291,10 @@ if (!app.requestSingleInstanceLock()) {
           if (method === 'app.quit') {
             void requestQuit();
             return { ok: true };
+          }
+          if (method === 'ssh.files') {
+            if (hostManager?.isRemote) throw new Error('请从本地 SSH 会话操作文件');
+            return { ok: true, value: await sshFiles(service.store, window, windowIcon, input) };
           }
           const value = await hostManager!.call(method, input);
           return { ok: true, value };
@@ -346,6 +379,7 @@ app.on('before-quit', (event) => {
   void requestQuit();
 });
 app.on('will-quit', () => {
+  disposeSshDrags();
   void hostManager?.stop();
   service?.updater.stopPolling();
   service?.authorization.cancel();

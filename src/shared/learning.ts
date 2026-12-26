@@ -64,7 +64,7 @@ export const LEARNING_MANIFESTO_QUOTE =
 export const LEARNING_MANIFESTO_AUTHOR = '橙子老哥';
 
 export const LEARNING_TASKS: readonly LearningTask[] = [
-  // ================= 新手 (1..3) =================
+  // ================= 新手 (1..4) =================
   {
     code: 'YL-101',
     order: 1,
@@ -106,12 +106,25 @@ export const LEARNING_TASKS: readonly LearningTask[] = [
       { id: 'codex_desktop_send', label: '在桌面端会话中发送消息' },
     ],
   },
+  {
+    code: 'YL-104',
+    order: 4,
+    globalOrder: 4,
+    tier: 'novice',
+    title: '终端切换与多窗口分屏',
+    objective: '将 Codex 桌面端切换到终端模式，并体验工作区多窗口分屏',
+    clue: '在 Codex 桌面端会话底部切换至终端模式，再多打开一个会话或文件标签，通过右键分屏或拖拽标签实现多窗口并排协作。',
+    steps: [
+      { id: 'codex_switch_terminal', label: '将 Codex 桌面端会话切换到终端模式' },
+      { id: 'workspace_multi_window', label: '在工作区开启多窗口分屏布局' },
+    ],
+  },
 
-  // ================= 高手 (4..7) =================
+  // ================= 高手 (5..8) =================
   {
     code: 'YL-201',
     order: 1,
-    globalOrder: 4,
+    globalOrder: 5,
     tier: 'advanced',
     title: '自动化定时任务值守',
     objective: '浏览任务，创建一个定时任务',
@@ -124,7 +137,7 @@ export const LEARNING_TASKS: readonly LearningTask[] = [
   {
     code: 'YL-202',
     order: 2,
-    globalOrder: 5,
+    globalOrder: 6,
     tier: 'advanced',
     title: '绑定会话并连接微信',
     objective: '绑定一个会话，尝试连接微信',
@@ -137,7 +150,7 @@ export const LEARNING_TASKS: readonly LearningTask[] = [
   {
     code: 'YL-203',
     order: 3,
-    globalOrder: 6,
+    globalOrder: 7,
     tier: 'advanced',
     title: '跨设备主机协同互联',
     objective: '连接另一台 YiSpace 主机',
@@ -149,7 +162,7 @@ export const LEARNING_TASKS: readonly LearningTask[] = [
   {
     code: 'YL-204',
     order: 4,
-    globalOrder: 7,
+    globalOrder: 8,
     tier: 'advanced',
     title: 'SSH 远程服务器终端直连',
     objective: '新建一个 SSH 主机，并创建远程 SSH 终端进行连接',
@@ -160,11 +173,11 @@ export const LEARNING_TASKS: readonly LearningTask[] = [
     ],
   },
 
-  // ================= 大神 (8..11) =================
+  // ================= 大神 (9..12) =================
   {
     code: 'YL-301',
     order: 1,
-    globalOrder: 8,
+    globalOrder: 9,
     tier: 'master',
     title: '远程模式 Antigravity ACP API',
     objective: '新建远程模式 Antigravity CLI ACP API，发送消息',
@@ -177,7 +190,7 @@ export const LEARNING_TASKS: readonly LearningTask[] = [
   {
     code: 'YL-302',
     order: 2,
-    globalOrder: 9,
+    globalOrder: 10,
     tier: 'master',
     title: 'Git Worktree 并行开发空间',
     objective: '安装 Git，使用 Worktree 功能创建一个 Codex 会话',
@@ -190,7 +203,7 @@ export const LEARNING_TASKS: readonly LearningTask[] = [
   {
     code: 'YL-303',
     order: 3,
-    globalOrder: 10,
+    globalOrder: 11,
     tier: 'master',
     title: 'YiSpace Web 跨平台掌控',
     objective: '配对 YiSpace Web，打开网页，支持跨平台',
@@ -203,7 +216,7 @@ export const LEARNING_TASKS: readonly LearningTask[] = [
   {
     code: 'YL-304',
     order: 4,
-    globalOrder: 11,
+    globalOrder: 12,
     tier: 'master',
     title: '产品共创 · 提交真实反馈',
     objective: '打开关于与更新，点击提交反馈按钮进行反馈',
