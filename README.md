@@ -10,9 +10,9 @@ Chat / Code / Work / Claw / Bot / ADE in one workspace. Delegate to your AI team
 
 **🇺🇸 English** | [🇨🇳 简体中文](./README.zh-CN.md)
 
-⚡ Multi-Engine ADE (Codex · Claude Code · Antigravity · Remote ACP) · 🌿 Native Git Worktree · 🤖 Cross-Scene `@` Delegation · 🌐 Multi-Host & YiSpace Web · 🧩 Skills & MCP · 💻 Windows x64
+⚡ Multi-Engine ADE (Codex · Claude Code · Antigravity · Remote ACP) · 🌿 Native Git Worktree · 🤖 Cross-Scene `@` Delegation · 🌐 Multi-Host & YiSpace Web · 🧩 Skills & MCP · 💻 Windows x64 · Linux x64
 
-[📥 Download for Windows](https://cnb.cool/yxai_chat/yi-space/-/releases/latest) · [GitHub Mirror](https://github.com/ccnetcore/yi-space/releases/latest) · [💬 Feedback & Issues](https://github.com/ccnetcore/yi-space/issues)
+[Website](https://yispace.chat) · [📥 Download for Windows / Linux](https://cnb.cool/yxai_chat/yi-space/-/releases/latest) · [GitHub Mirror](https://github.com/ccnetcore/yi-space/releases/latest) · [💬 Feedback & Issues](https://github.com/ccnetcore/yi-space/issues)
 
 </div>
 
@@ -90,7 +90,21 @@ Select any screenshot to open it at full size.
 
 ---
 
-## 📦 Get Started in Three Steps
+## Choose your environment
+
+| Platform | Get started |
+| --- | --- |
+| Windows x64 desktop | Download and run `YiSpace-<version>-x64-setup.exe`. |
+| Linux x64 server (systemd) | Download only `yispace-linux-x64.tar.gz`. Follow the verification and installation commands in that release, then connect to YiSpace Web. |
+
+## New in 0.8.0
+
+- **Remote development**: Discover servers from SSH config and history, pair a dedicated key, and choose a host when starting a session.
+- **Tool management**: Check CLI and ACP adapter versions, track installs and updates, and save default ACP options.
+- **Learning checklist**: Pick from 11 challenges, track progress, and customize notifications.
+- **Languages**: Choose English, 简体中文, 繁體中文, or 日本語 at sign-in or in Settings. YiSpace remembers your choice.
+
+## Desktop quick start
 
 1. **Install YiSpace** for Windows x64 — [Download the latest installer](https://cnb.cool/yxai_chat/yi-space/-/releases/latest) (or [GitHub mirror](https://github.com/ccnetcore/yi-space/releases/latest)).
 2. **Connect a Model** — authorize with **YxAi**, enter a compatible provider's API key and choose a model, or skip sign-in to explore the workspace first.

@@ -10,9 +10,9 @@
 
 [🇺🇸 English](./README.md) | **🇨🇳 简体中文**
 
-⚡ 多引擎 ADE（Codex · Claude Code · Antigravity · 远程 ACP） · 🌿 原生 Git Worktree · 🤖 跨场景 `@` 委派 · 🌐 多端主机与 Web 访问 · 🧩 Skills & MCP · 💻 Windows x64
+⚡ 多引擎 ADE（Codex · Claude Code · Antigravity · 远程 ACP） · 🌿 原生 Git Worktree · 🤖 跨场景 `@` 委派 · 🌐 多端主机与 Web 访问 · 🧩 Skills & MCP · 💻 Windows x64 · Linux x64
 
-[📥 下载 Windows 版](https://cnb.cool/yxai_chat/yi-space/-/releases/latest) · [GitHub 备用](https://github.com/ccnetcore/yi-space/releases/latest) · [💬 问题反馈](https://github.com/ccnetcore/yi-space/issues)
+[官网](https://yispace.chat) · [📥 下载 Windows / Linux](https://cnb.cool/yxai_chat/yi-space/-/releases/latest) · [GitHub 备用](https://github.com/ccnetcore/yi-space/releases/latest) · [💬 问题反馈](https://github.com/ccnetcore/yi-space/issues)
 
 </div>
 
@@ -90,7 +90,21 @@
 
 ---
 
-## 📦 三步开始
+## 选择运行环境
+
+| 环境 | 下载与启动 |
+| --- | --- |
+| Windows x64 桌面端 | 下载并运行 `YiSpace-版本号-x64-setup.exe`。 |
+| Linux x64 服务器（systemd） | 只下载 `yispace-linux-x64.tar.gz`，按对应版本公告中的命令校验并安装，再连接 YiSpace Web。 |
+
+## 0.8.0 新功能
+
+- **远程开发**：从本机 SSH 配置和连接历史发现服务器，配对专用密钥，创建会话时选择目标主机。
+- **工具管理**：查看 CLI 和 ACP 适配器版本，跟踪安装与升级进度，保存常用 ACP 选项。
+- **学习清单**：从 11 项挑战中选择下一步，跟踪进度，按需调整通知。
+- **语言切换**：登录页和设置支持简体中文、繁體中文、English、日本語，并记住选择。
+
+## 桌面端三步开始
 
 1. **下载安装**：获取 Windows x64 安装包。[默认下载线路](https://cnb.cool/yxai_chat/yi-space/-/releases/latest)（或 [GitHub 备用](https://github.com/ccnetcore/yi-space/releases/latest)）
 2. **连接模型**：使用「意心 Ai」一键授权，或填写兼容供应商的 API Key 并选择模型；也可以先跳过登录体验工作台。
