@@ -77,8 +77,16 @@ export const jaJPSettings: Record<keyof typeof zhCNSettings, string> = {
   'settings.learning.inProgressRatio': '進行中 {done}/{total}',
   'settings.learning.prizeModalLine1': '初心者から達人までの全 {count} 個の探索クエストをすべて制覇しました！',
   'settings.learning.prizeModalLine2':
-    '限定の「ミステリー特典」は今後のバージョンで公開予定です。あなたの完全クリア記録はローカルに永久保存されました。',
+    '専用クーポンコードはローカルに保存され、生成後に変更されることはありません。いつでも確認できます。',
   'settings.learning.prizeModalButton': '最高！創造を続けよう',
+  'settings.learning.couponBadge': '全クリア特典',
+  'settings.learning.couponTitle': 'YiSpace Pro プラン 20元割引クーポン',
+  'settings.learning.couponCodeLabel': '専用クーポンコード（16桁）',
+  'settings.learning.couponCopy': 'コードをコピー',
+  'settings.learning.couponCopied': 'コピー済み',
+  'settings.learning.couponValidity': '有効期限 {days} 日間 · {expiresAt} まで',
+  'settings.learning.couponExpired': '期限切れ',
+  'settings.learning.couponUsageNote': 'YiSpace Pro プラン購入時にこの番号を提示すると 20 元割引が適用されます。',
   'settings.learning.celebrationProgress': '現在の進捗：{done} / {total}',
   'settings.learning.viewChecklist': '学習クエストを開く →',
 };

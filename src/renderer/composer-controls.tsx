@@ -342,7 +342,7 @@ export function ComposerModelBar({
                 setLoading(true);
                 setLoadError('');
                 const baseUrl = acpProtocol && acpProtocol !== 'Responses' ? BUILTIN_PROVIDER_BASE : provider.baseUrl;
-                void window.yispace.call('provider.models', { baseUrl, force: acpProtocol === 'AntigravityAcp' })
+                void window.yispace.call('provider.models', { baseUrl })
                   .catch(() => setLoadError('刷新意心Ai模型库失败，重新打开可重试。'))
                   .finally(() => setLoading(false));
               }

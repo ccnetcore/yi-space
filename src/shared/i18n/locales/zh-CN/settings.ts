@@ -74,8 +74,16 @@ export const zhCNSettings = {
   'settings.learning.inProgressRatio': '进行中 {done}/{total}',
   'settings.learning.prizeModalLine1': '从新手、高手到大神的全部 {count} 项探索任务已被你悉数攻克！',
   'settings.learning.prizeModalLine2':
-    '专属「神秘大奖」正在由橙子老哥秘密筹备中，敬请期待后续版本正式揭晓！你的满级通关记录已永久保存在本地档案中。',
+    '专属优惠码已保存在本地档案中，生成后不会再变化，随时可回来查看。',
   'settings.learning.prizeModalButton': '太棒了，继续创造',
+  'settings.learning.couponBadge': '通关专属奖励',
+  'settings.learning.couponTitle': 'YiSpace Pro 套餐 20 元优惠券',
+  'settings.learning.couponCodeLabel': '专属优惠码（16 位）',
+  'settings.learning.couponCopy': '复制优惠码',
+  'settings.learning.couponCopied': '已复制',
+  'settings.learning.couponValidity': '有效期 {days} 天 · 有效期至 {expiresAt}',
+  'settings.learning.couponExpired': '已过期',
+  'settings.learning.couponUsageNote': '凭编号购买 YiSpace Pro 套餐即可生效抵扣 20 元',
   'settings.learning.celebrationProgress': '当前总进度：{done} / {total}',
   'settings.learning.viewChecklist': '查看学习清单 →',
 } as const;

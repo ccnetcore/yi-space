@@ -4,7 +4,9 @@ import { constants } from 'node:fs';
 import { lstat, mkdir, open, readdir } from 'node:fs/promises';
 import { basename, isAbsolute, join, posix } from 'node:path';
 import type { Stats } from 'ssh2-streams';
-import type { SshFileRequest, SshListing } from '../shared/ssh-files';
+import type { SshDirUsage, SshFileRequest, SshFileStat, SshFileType, SshListing } from '../shared/ssh-files';
+import { runFile } from './local-tools';
+import { sshQuote } from './ssh';
 import { sshArchive } from './ssh-archive';
 import { withSftp, type Sftp, type SshConnection } from './ssh-sftp';
 
@@ -264,21 +266,218 @@ async function copy(sftp: Sftp, path: string, destination: string) {
   }
 }
 
+export function sshFileType(mode: number): SshFileType {
+  switch (mode & constants.S_IFMT) {
+    case constants.S_IFREG:
+      return 'file';
+    case constants.S_IFDIR:
+      return 'directory';
+    case constants.S_IFLNK:
+      return 'symlink';
+    case constants.S_IFIFO:
+      return 'fifo';
+    case constants.S_IFSOCK:
+      return 'socket';
+    case constants.S_IFBLK:
+      return 'block';
+    case constants.S_IFCHR:
+      return 'character';
+    default:
+      return 'other';
+  }
+}
+
+export function formatPermissions(mode: number) {
+  const typeChar: Record<SshFileType, string> = {
+    file: '-',
+    directory: 'd',
+    symlink: 'l',
+    fifo: 'p',
+    socket: 's',
+    block: 'b',
+    character: 'c',
+    other: '?',
+  };
+  const r = (bit: number) => (mode & bit ? 'r' : '-');
+  const w = (bit: number) => (mode & bit ? 'w' : '-');
+  const x = (bit: number, special: number, low: string, high: string) =>
+    mode & special ? (mode & bit ? low : high) : mode & bit ? 'x' : '-';
+  return (
+    typeChar[sshFileType(mode)] +
+    r(0o400) +
+    w(0o200) +
+    x(0o100, 0o4000, 's', 'S') +
+    r(0o040) +
+    w(0o020) +
+    x(0o010, 0o2000, 's', 'S') +
+    r(0o004) +
+    w(0o002) +
+    x(0o001, 0o1000, 't', 'T')
+  );
+}
+
+export function formatOctal(mode: number) {
+  return (mode & 0o7777).toString(8).padStart(4, '0');
+}
+
+async function probeRemoteStat(connection: SshConnection, path: string) {
+  const script = `stat -c '%U\t%G\t%Z\t%i\t%h' -- "$1" 2>/dev/null || stat -f '%Su\t%Sg\t%c\t%i\t%l' -- "$1" 2>/dev/null`;
+  const command = ['sh', '-c', script, 'yispace', path].map(sshQuote).join(' ');
+  const result = await runFile(connection.file, ['-n', ...connection.args, command], {
+    timeout: 5000,
+    allowFailure: true,
+  }).catch(() => undefined);
+  if (!result || result.code !== 0) return {};
+  const line = result.stdout.trim().split(/\r?\n/).at(-1);
+  if (!line) return {};
+  const parts = line.split('\t');
+  if (parts.length < 5) return {};
+  const [owner, group, ctimeRaw, inodeRaw, linksRaw] = parts;
+  const ctimeSec = Number(ctimeRaw);
+  const inode = Number(inodeRaw);
+  const links = Number(linksRaw);
+  return {
+    owner: owner && owner !== 'UNKNOWN' ? owner : undefined,
+    group: group && group !== 'UNKNOWN' ? group : undefined,
+    ctime: Number.isFinite(ctimeSec) && ctimeSec > 0 ? ctimeSec * 1000 : undefined,
+    inode: Number.isSafeInteger(inode) && inode >= 0 ? inode : undefined,
+    links: Number.isSafeInteger(links) && links >= 0 ? links : undefined,
+  };
+}
+
+async function statRemote(connection: SshConnection, sftp: Sftp, path: string): Promise<SshFileStat> {
+  const [info, extra] = await Promise.all([sftp.lstat(path), probeRemoteStat(connection, path)]);
+  const type = sshFileType(info.mode);
+  const link = type === 'symlink';
+  let directory = type === 'directory';
+  let linkTarget: string | undefined;
+  if (link) {
+    [linkTarget, directory] = await Promise.all([
+      sftp.readlink(path).catch(() => undefined),
+      sftp.stat(path).then(
+        (target) => target.isDirectory(),
+        () => false,
+      ),
+    ]);
+  }
+  const name = path === '/' ? '/' : posix.basename(path);
+  return {
+    path,
+    name,
+    type,
+    directory,
+    link,
+    linkTarget,
+    size: info.size,
+    mode: info.mode & 0o7777,
+    permissions: formatPermissions(info.mode),
+    octal: formatOctal(info.mode),
+    uid: info.uid,
+    gid: info.gid,
+    atime: info.atime * 1000,
+    mtime: info.mtime * 1000,
+    ...extra,
+  };
+}
+
+async function sftpDirUsage(sftp: Sftp, path: string, limit = 5000): Promise<SshDirUsage> {
+  const rootInfo = await sftp.stat(path);
+  if (!rootInfo.isDirectory()) throw new Error('请选择文件夹');
+  let bytes = 0;
+  let files = 0;
+  let directories = 0;
+  let visited = 0;
+  let truncated = false;
+  const queue = [path];
+  while (queue.length) {
+    const current = queue.shift()!;
+    let entries;
+    try {
+      entries = await sftp.readdir(current);
+    } catch {
+      continue;
+    }
+    for (const { filename, attrs } of entries) {
+      visited++;
+      if (visited > limit) {
+        truncated = true;
+        return { bytes, files, directories, truncated };
+      }
+      const kind = attrs.mode & constants.S_IFMT;
+      if (kind === constants.S_IFDIR) {
+        directories++;
+        queue.push(childPath(current, filename));
+      } else {
+        files++;
+        if (kind === constants.S_IFREG) bytes += attrs.size;
+      }
+    }
+  }
+  return { bytes, files, directories, truncated };
+}
+
+async function dirUsage(connection: SshConnection, path: string): Promise<SshDirUsage> {
+  const script = `[ -d "$1" ] || { printf 'NOT_DIR\\n' >&2; exit 2; }
+bytes=$(du -sb -- "$1" 2>/dev/null | awk 'NR==1{print $1}')
+if [ -z "$bytes" ]; then
+  kb=$(du -sk -- "$1" 2>/dev/null | awk 'NR==1{print $1}')
+  if [ -n "$kb" ]; then bytes=$((kb * 1024)); fi
+fi
+counts=$(find "$1" -mindepth 1 \\( -type d -printf 'd\\n' -o -printf 'f\\n' \\) 2>/dev/null | awk '{if($0=="d") d++; else f++} END{printf "%d\\t%d", f+0, d+0}')
+if [ -z "$counts" ]; then
+  d=$(find "$1" -mindepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')
+  all=$(find "$1" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')
+  f=$((all - d))
+  counts="$f\t$d"
+fi
+printf '%s\t%s\\n' "\${bytes:-0}" "$counts"`;
+  const command = ['sh', '-c', script, 'yispace', path].map(sshQuote).join(' ');
+  const result = await runFile(connection.file, ['-n', ...connection.args, command], {
+    timeout: 15000,
+    allowFailure: true,
+  }).catch(() => undefined);
+  if (result?.code === 2) throw new Error('请选择文件夹');
+  if (result?.code === 0) {
+    const line = result.stdout.trim().split(/\r?\n/).at(-1);
+    const [bytesRaw, filesRaw, dirsRaw] = (line ?? '').split('\t');
+    const bytes = Number(bytesRaw);
+    const files = Number(filesRaw);
+    const directories = Number(dirsRaw);
+    if (Number.isFinite(bytes) && Number.isFinite(files) && Number.isFinite(directories)) {
+      return { bytes: Math.max(0, bytes), files: Math.max(0, files), directories: Math.max(0, directories) };
+    }
+  }
+  return withSftp(connection, (sftp) => sftpDirUsage(sftp, path));
+}
+
 export async function sshRequest<T = unknown>(
   connection: SshConnection,
   request: Request,
   items?: Upload[],
   stage?: string,
 ): Promise<T> {
-  const { action, destination, text, revision } = request;
+  const { action, destination, text, revision, mode } = request;
   const path = posix.resolve('/', request.path);
-  if (path === '/' && !['list', 'check', 'upload'].includes(action)) throw new Error('不能修改或传输根目录');
+  if (path === '/' && !['list', 'check', 'upload', 'stat', 'usage'].includes(action))
+    throw new Error('不能修改或传输根目录');
   if (action === 'compress' || action === 'extract') {
     if (!destination) throw new Error('请指定目标路径');
     return (await sshArchive(connection, action, path, destination)) as T;
   }
+  if (action === 'usage') {
+    return (await dirUsage(connection, path)) as T;
+  }
   return (await withSftp(connection, async (sftp) => {
     if (action === 'list') return list(sftp, path);
+    if (action === 'stat') return statRemote(connection, sftp, path);
+    if (action === 'chmod') {
+      if (typeof mode !== 'number' || !Number.isInteger(mode) || mode < 0 || mode > 0o7777)
+        throw new Error('无效的权限模式');
+      const current = await sftp.lstat(path);
+      if (current.isSymbolicLink()) throw new Error('不支持直接修改符号链接权限');
+      await sftp.setstat(path, { mode });
+      return statRemote(connection, sftp, path);
+    }
     if (action === 'check' || action === 'upload') return upload(sftp, request, items ?? []);
     if (action === 'read') {
       const result = await readText(sftp, path);

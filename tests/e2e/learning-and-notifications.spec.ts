@@ -222,8 +222,30 @@ test('auto-opens settings learning challenge until accepted, master-detail 1..12
     const prizeBtn = settings.getByRole('button', { name: '获取神秘大奖', exact: true });
     await expect(prizeBtn).toBeVisible();
     await prizeBtn.click();
-    await expect(page.getByRole('dialog', { name: '神秘大奖 · 通关荣誉' })).toBeVisible();
-    await expect(page.getByText('恭喜通关 YiSpace 全部试炼！')).toBeVisible();
+    const prizeDialog = page.getByRole('dialog', { name: '神秘大奖 · 通关荣誉' });
+    await expect(prizeDialog).toBeVisible();
+    await expect(prizeDialog.getByText('恭喜通关 YiSpace 全部试炼！')).toBeVisible();
+    await expect(prizeDialog).toContainText('YiSpace Pro 套餐 20 元优惠券');
+    await expect(prizeDialog).toContainText('有效期 7 天');
+    await expect(prizeDialog).toContainText('凭编号购买 YiSpace Pro 套餐即可生效抵扣 20 元');
+
+    const couponCodeEl = prizeDialog.getByTestId('learning-prize-coupon-code');
+    await expect(couponCodeEl).toBeVisible();
+    const firstCode = (await couponCodeEl.textContent())!.trim();
+    expect(firstCode).toMatch(/^YS\d{10}[A-Z2-9]{4}$/);
+    expect(firstCode).toHaveLength(16);
+
+    await prizeDialog.getByRole('button', { name: '复制优惠码' }).click();
+    await expect(prizeDialog.getByRole('button', { name: '已复制' })).toBeVisible();
+
+    // Closing and reopening keeps the exact same persisted 16-char coupon code
+    await prizeDialog.getByRole('button', { name: '太棒了，继续创造' }).click();
+    await expect(prizeDialog).toHaveCount(0);
+    await prizeBtn.click();
+    await expect(page.getByTestId('learning-prize-coupon-code')).toHaveText(firstCode);
+
+    const finalPrizeSnap = await page.evaluate(() => window.yispace.call<Snapshot>('snapshot'));
+    expect(finalPrizeSnap.settings.learning?.prizeCoupon?.code).toBe(firstCode);
 
     expect(pageErrors).toEqual([]);
   } finally {

@@ -1,0 +1,599 @@
+.ssh-monitor {
+  --mon-green: #22c55e;
+  --mon-blue: #38bdf8;
+  --mon-red: #ef4444;
+  --mon-warn: #f59e0b;
+  --mon-track: rgba(255, 255, 255, 0.09);
+  --mon-card-bg: rgba(255, 255, 255, 0.03);
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+:root[data-theme='light'] .ssh-monitor {
+  --mon-green: #16a34a;
+  --mon-blue: #0284c7;
+  --mon-red: #dc2626;
+  --mon-warn: #d97706;
+  --mon-track: rgba(0, 0, 0, 0.08);
+  --mon-card-bg: #ffffff;
+}
+
+.ssh-monitor .mono {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+  font-variant-numeric: tabular-nums;
+}
+
+.ssh-monitor-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 1px 6px;
+}
+
+.ssh-mon-card {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--mon-card-bg);
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ssh-mon-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ssh-mon-head-tall {
+  align-items: flex-start;
+}
+
+.ssh-mon-title-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ssh-mon-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.ssh-mon-title svg {
+  color: var(--muted);
+  flex: none;
+}
+
+.ssh-mon-os-pill,
+.ssh-mon-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--subtle);
+  border: 1px solid var(--line);
+  font-size: 0.68rem;
+  color: var(--text);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ssh-mon-os-pill em {
+  font-style: normal;
+  color: var(--muted);
+}
+
+.ssh-mon-os-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.ssh-mon-kv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ssh-mon-kv {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.72rem;
+}
+
+.ssh-mon-kv span {
+  color: var(--muted);
+}
+
+.ssh-mon-kv strong {
+  font-weight: 500;
+  color: var(--text);
+  text-align: right;
+}
+
+.ssh-mon-big-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ssh-mon-big {
+  font-size: 1.05rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.ssh-mon-big-row small,
+.ssh-mon-sub {
+  font-size: 0.66rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 120px;
+}
+
+.ssh-mon-spark {
+  width: 112px;
+  height: 36px;
+  flex: none;
+  border-radius: 4px;
+  background: var(--subtle);
+}
+
+.ssh-mon-cores {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ssh-mon-core-row {
+  display: grid;
+  grid-template-columns: 42px 1fr 30px;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.67rem;
+}
+
+.ssh-mon-core-label {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.ssh-mon-seg-track {
+  position: relative;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--mon-track);
+  overflow: hidden;
+  display: flex;
+}
+
+.ssh-mon-seg-user {
+  height: 100%;
+  background: var(--mon-green);
+  transition: width 0.25s ease;
+}
+
+.ssh-mon-seg-sys {
+  height: 100%;
+  background: var(--mon-red);
+  transition: width 0.25s ease;
+}
+
+.ssh-mon-seg-ticks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: repeating-linear-gradient(
+    to right,
+    transparent 0,
+    transparent 4px,
+    var(--bg) 4px,
+    var(--bg) 6px
+  );
+  opacity: 0.65;
+}
+
+.ssh-mon-core-pct {
+  text-align: right;
+  color: var(--text);
+}
+
+.ssh-mon-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.ssh-mon-legend-inline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.66rem;
+  color: var(--muted);
+}
+
+.ssh-mon-legend-inline span,
+.ssh-mon-mem-item span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ssh-monitor .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+  flex: none;
+}
+
+.ssh-monitor .dot.user {
+  background: var(--mon-green);
+}
+
+.ssh-monitor .dot.sys {
+  background: var(--mon-red);
+}
+
+.ssh-monitor .dot.cache {
+  background: var(--mon-blue);
+}
+
+.ssh-monitor .dot.free {
+  background: var(--mon-track);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.ssh-mon-toggle-cores {
+  padding: 2px 6px;
+  font-size: 0.66rem;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  gap: 2px;
+}
+
+.ssh-mon-toggle-cores:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.ssh-mon-mem-body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ssh-mon-mem-legend {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ssh-mon-mem-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 0.71rem;
+}
+
+.ssh-mon-mem-item span {
+  color: var(--muted);
+}
+
+.ssh-mon-mem-item strong {
+  font-weight: 500;
+  color: var(--text);
+}
+
+.ssh-mon-mem-swap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 0.65rem;
+  color: var(--muted);
+  padding-top: 3px;
+  border-top: 1px dashed var(--line);
+}
+
+.ssh-mon-donut {
+  position: relative;
+  width: 74px;
+  height: 74px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ssh-mon-donut svg {
+  width: 74px;
+  height: 74px;
+  transform: rotate(-90deg);
+}
+
+.ssh-mon-donut circle {
+  fill: none;
+  stroke-width: 7.5;
+}
+
+.ssh-mon-donut circle.track {
+  stroke: var(--mon-track);
+}
+
+.ssh-mon-donut circle.seg-used {
+  stroke: var(--mon-green);
+  transition: stroke-dasharray 0.3s ease;
+}
+
+.ssh-mon-donut circle.seg-cache {
+  stroke: var(--mon-blue);
+  transition: stroke-dasharray 0.3s ease, stroke-dashoffset 0.3s ease;
+}
+
+.ssh-mon-donut span {
+  position: absolute;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.ssh-mon-net-table {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ssh-mon-net-head,
+.ssh-mon-net-row {
+  display: grid;
+  grid-template-columns: 48px 1fr 1fr;
+  align-items: center;
+  gap: 6px;
+}
+
+.ssh-mon-net-head {
+  font-size: 0.64rem;
+  color: var(--muted);
+  padding-bottom: 2px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ssh-mon-net-head span:not(:first-child),
+.ssh-mon-net-row strong,
+.ssh-mon-net-row .muted {
+  text-align: right;
+}
+
+.ssh-mon-net-row {
+  font-size: 0.71rem;
+  padding: 2px 0;
+}
+
+.ssh-mon-net-row strong {
+  font-weight: 500;
+}
+
+.ssh-mon-net-row .muted {
+  font-size: 0.67rem;
+  color: var(--muted);
+}
+
+.ssh-mon-net-dir {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-weight: 500;
+}
+
+.ssh-mon-net-dir.up {
+  color: var(--mon-green);
+}
+
+.ssh-mon-net-dir.down {
+  color: var(--mon-blue);
+}
+
+.ssh-mon-disks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ssh-mon-disk-item {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 7px;
+  border-top: 1px solid var(--line);
+}
+
+.ssh-mon-disk-item:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.ssh-mon-disk-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ssh-mon-disk-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ssh-mon-disk-top strong {
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ssh-mon-fs-tag {
+  font-size: 0.62rem;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--subtle);
+  color: var(--muted);
+  flex: none;
+}
+
+.ssh-mon-disk-dev {
+  font-size: 0.65rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ssh-mon-disk-meta {
+  font-size: 0.69rem;
+  color: var(--text);
+}
+
+.ssh-mon-disk-io {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.65rem;
+  color: var(--muted);
+}
+
+.ssh-mon-disk-bar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+}
+
+.ssh-mon-disk-bar-track {
+  width: 24px;
+  height: 54px;
+  border-radius: 6px;
+  background: var(--mon-track);
+  overflow: hidden;
+  display: flex;
+  align-items: flex-end;
+  padding: 2px;
+}
+
+.ssh-mon-disk-bar-fill {
+  width: 100%;
+  border-radius: 4px;
+  background: var(--mon-green);
+  transition: height 0.3s ease;
+}
+
+.ssh-mon-disk-bar.warn .ssh-mon-disk-bar-fill {
+  background: var(--mon-warn);
+}
+
+.ssh-mon-disk-bar.danger .ssh-mon-disk-bar-fill {
+  background: var(--mon-red);
+}
+
+.ssh-mon-disk-bar span {
+  font-size: 0.64rem;
+  color: var(--muted);
+}
+
+.ssh-mon-state {
+  flex: 1;
+  min-height: 180px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 6px;
+  padding: 20px 14px;
+  color: var(--muted);
+}
+
+.ssh-mon-state strong {
+  font-size: 0.82rem;
+  color: var(--text);
+}
+
+.ssh-mon-state p {
+  margin: 0;
+  font-size: 0.74rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ssh-mon-state.is-error svg {
+  color: var(--danger);
+}
+
+.ssh-mon-state button {
+  margin-top: 6px;
+  padding: 5px 12px;
+  font-size: 0.75rem;
+}
+
+.ssh-mon-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+  font-size: 0.72rem;
+}
+
+.ssh-mon-banner button {
+  padding: 3px 8px;
+  font-size: 0.68rem;
+  flex: none;
+}
+
+.ssh-mon-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--mon-green);
+  flex: none;
+}

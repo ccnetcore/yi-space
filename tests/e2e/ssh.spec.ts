@@ -24,6 +24,15 @@ test('SSH management, session targets and standalone PowerShell', async () => {
     boot,
     [
       "require('node:os').homedir = () => __dirname;",
+      'const pty = require(' + JSON.stringify(resolve('node_modules/node-pty')) + ');',
+      'const spawn = pty.spawn;',
+      'global.sshStarts = 0;',
+      'pty.spawn = (file, args, options) => {',
+      "  if (args[0] !== '-tt') return spawn(file, args, options);",
+      '  global.sshStarts++;',
+      '  let exit;',
+      '  return {onData() {}, onExit(listener) {exit = listener}, kill() {exit({exitCode:0})}, resize() {}, write() {}};',
+      '};',
       "require('electron').app.setAsDefaultProtocolClient = () => false;",
       "const {ipcMain} = require('electron');",
       'const handle = ipcMain.handle.bind(ipcMain);',
@@ -39,8 +48,27 @@ test('SSH management, session targets and standalone PowerShell', async () => {
       "    if (action === 'drag') return {ok:true,value:{notice:'拖出 '+path}};",
       "    if (action === 'compress' && args[0].destination === '/tmp/notes.txt.zip') return {ok:true,value:{notice:'服务器缺少 zip',install:'apt install zip'}};",
       "    if (action === 'extract') return {ok:true,value:{notice:'服务器缺少 unzip',install:'apt install unzip'}};",
+      "    if (action === 'stat') {",
+      "      const isDir = path === '/tmp';",
+      "      const mode = isDir ? 0o755 : (global.notesMode ?? 0o644);",
+      "      const perms = isDir ? 'drwxr-xr-x' : (mode === 0o755 ? '-rwxr-xr-x' : '-rw-r--r--');",
+      "      return {ok:true,value:{path,name:path.split('/').pop(),type:isDir?'directory':'file',directory:isDir,link:false,size:isDir?4096:128,mode,permissions:perms,octal:mode.toString(8).padStart(4,'0'),uid:1000,gid:1000,owner:'deploy',group:'deploy',atime:1700000000000,mtime:1700000000000,ctime:1700000000000,inode:12345,links:1}};",
+      "    }",
+      "    if (action === 'usage') return {ok:true,value:{bytes:20480,files:3,directories:1}};",
+      "    if (action === 'chmod') {",
+      "      global.notesMode = args[0].mode;",
+      "      return {ok:true,value:{path,name:path.split('/').pop(),type:'file',directory:false,link:false,size:128,mode:args[0].mode,permissions:'-rwxr-xr-x',octal:args[0].mode.toString(8).padStart(4,'0'),uid:1000,gid:1000,owner:'deploy',group:'deploy',atime:1700000000000,mtime:1700000000000,ctime:1700000000000,inode:12345,links:1}};",
+      "    }",
       "    return {ok:false,error:'不应执行其他文件操作'};",
       '  }',
+      "  if (channel === 'yispace:call' && (method === 'ssh.monitor.start' || method === 'ssh.monitor.refresh')) {",
+      "    global.monitorStarts = (global.monitorStarts || 0) + 1;",
+      "    return {ok:true,value:{terminalId:args[0].id,timestamp:Date.now(),status:'connected',system:{osName:'Ubuntu',osVersion:'24.04.1 LTS',osId:'ubuntu',timezone:'GMT+8 CST',uptimeSeconds:90060},cpu:{total:24.5,user:18.2,system:6.3,loadAvg:[0.42,0.35,0.28],cores:[{id:0,total:30,user:22,system:8,iowait:0},{id:1,total:19,user:14,system:5,iowait:0}]},memory:{total:17179869184,used:6442450944,cached:4294967296,free:6442450944,available:10737418240},network:{rxRate:2097152,txRate:524288,rxTotal:10737418240,txTotal:2147483648,interfaces:['eth0']},disks:[{device:'/dev/vda1',mount:'/',fsType:'ext4',total:107374182400,used:42949672960,available:64424509440,usePercent:40,readRate:1048576,writeRate:262144}]}};",
+      "  }",
+      "  if (channel === 'yispace:call' && method === 'ssh.monitor.stop') {",
+      "    global.monitorStops = (global.monitorStops || 0) + 1;",
+      "    return {ok:true,value:true};",
+      "  }",
       "  if (channel === 'yispace:call' && (method === 'terminal.acp.open' || method === 'terminal.acp.state'))",
       '    return {ok:true, value:{connected:true, working:false, entries:[], queued:[], approvals:[]}};',
       '  return fn(event, method, ...args);',
@@ -68,6 +96,21 @@ test('SSH management, session targets and standalone PowerShell', async () => {
     await expect(button('启动')).toBeDisabled();
     await button('前往 SSH 管理').click();
     const settings = page.getByRole('dialog', { name: '设置', exact: true });
+    const idleMode = settings.getByLabel('空闲连接');
+    const idleMinutes = settings.getByLabel('空闲时长（分钟）');
+    await expect(settings.getByText('自动空闲断开', { exact: true })).toBeVisible();
+    await expect(idleMinutes).toHaveValue('30');
+    const centers = await settings.locator('.ssh-idle :is(.settings-row-label, select, input, label, button)').evaluateAll(
+      (items) => items.map((item) => {
+        const { top, height } = item.getBoundingClientRect();
+        return top + height / 2;
+      }),
+    );
+    expect(Math.max(...centers) - Math.min(...centers)).toBeLessThanOrEqual(1);
+    await idleMode.selectOption('never');
+    await expect(idleMinutes).toHaveCount(0);
+    await button('应用').click();
+    await expect.poll(async () => (await snapshot()).settings.sshIdleTimeoutMinutes).toBe(0);
     await expect(settings.getByText(/Clash/)).toBeVisible();
     await expect(settings.locator('.ssh-history .ssh-row')).toHaveCount(1);
     await page.getByLabel('搜索 SSH 服务器').fill('192.0.2.10');
@@ -104,12 +147,18 @@ test('SSH management, session targets and standalone PowerShell', async () => {
     const editor = page.getByRole('dialog', { name: '编辑 SSH 服务器' });
     await expect(editor.locator('input[type=password]')).toHaveCount(0);
     await expect(editor.getByLabel('端口')).toHaveValue('2222');
+    await expect(editor.getByLabel('空闲连接')).toHaveCount(0);
     await editor.getByLabel('名称', { exact: true }).fill('开发机');
     await button('头像 cloud').click();
     await editor.locator('summary').click();
     await expect(editor.getByText(/ssh-keygen/)).toBeVisible();
     await button('保存').click();
     await expect(button('编辑 开发机')).toBeVisible();
+    await expect(idleMode).toHaveValue('never');
+    await idleMode.selectOption('timeout');
+    await idleMinutes.fill('45');
+    await button('应用').click();
+    await expect.poll(async () => (await snapshot()).settings.sshIdleTimeoutMinutes).toBe(45);
     await button('添加服务器').click();
     const add = page.getByRole('dialog', { name: '添加 SSH 服务器' });
     await add.getByLabel('主机地址').fill('other.example.org');
@@ -167,7 +216,7 @@ test('SSH management, session targets and standalone PowerShell', async () => {
       await expect(sshTab.locator('svg')).toHaveAttribute('stroke', 'currentColor');
       await sshTab.click();
       await menu.getByRole('option', { name: /开发机/ }).click();
-      await expect(input).toHaveValue('');
+      await expect(input).toHaveValue('$开发机 ');
       await expect(page.locator('.cap-chips:visible')).toContainText('开发机');
     };
     await button('在测试中新增').click();
@@ -219,11 +268,55 @@ test('SSH management, session targets and standalone PowerShell', async () => {
     await expect
       .poll(() => app.evaluate(() => (globalThis as typeof globalThis & { copied: string }).copied))
       .toBe('apt install unzip');
+    await files.getByText('notes.txt').click({ button: 'right' });
+    await page.getByRole('menu', { name: 'SSH 文件操作' }).getByText('属性', { exact: true }).click();
+    const props = page.getByRole('dialog', { name: '属性', exact: true });
+    await expect(props).toContainText('-rw-r--r--');
+    await expect(props).toContainText('0644');
+    await expect(props).toContainText('deploy (1000)');
+    await props.getByRole('button', { name: '修改权限' }).click();
+    await props.getByLabel('八进制权限').fill('0755');
+    await props.getByRole('button', { name: '应用权限' }).click();
+    await expect(props).toContainText('-rwxr-xr-x');
+    await expect(props).toContainText('0755');
+    await props.getByRole('button', { name: '关闭', exact: true }).click();
     await address.fill('/var/../');
     await address.press('Enter');
     await expect(address).toHaveValue('/');
+    await files.getByText('tmp', { exact: true }).click({ button: 'right' });
+    await page.getByRole('menu', { name: 'SSH 文件操作' }).getByText('属性', { exact: true }).click();
+    await props.getByRole('button', { name: '计算大小' }).click();
+    await expect(props).toContainText('3 个文件，1 个文件夹');
+    await props.getByRole('button', { name: '关闭', exact: true }).click();
+    await files.getByRole('tab', { name: '监控' }).click();
+    const monitor = files.getByLabel('服务器监控');
+    await expect(monitor).toContainText('Ubuntu');
+    await expect(monitor).toContainText('GMT+8 CST');
+    await expect(monitor).toContainText('24.5%');
+    await expect(monitor).toContainText('CPU 0');
+    await expect(monitor).toContainText('eth0');
+    await expect(monitor).toContainText('ext4');
+    await expect.poll(() => app.evaluate(() => (globalThis as typeof globalThis & { monitorStarts?: number }).monitorStarts)).toBe(1);
+    await files.getByRole('tab', { name: '文件' }).click();
+    await expect.poll(() => app.evaluate(() => (globalThis as typeof globalThis & { monitorStops?: number }).monitorStops)).toBe(1);
     await button('隐藏 SSH 文件').click();
     await expect(files).not.toBeVisible();
+    await button('在测试中新增').click();
+    await button('SSH 服务器').click();
+    await picker.getByRole('button', { name: '终端', exact: true }).click();
+    await picker.getByRole('button', { name: /开发机/ }).click();
+    await button('启动').click();
+    const starts = () => app.evaluate(() => (globalThis as typeof globalThis & { sshStarts: number }).sshStarts);
+    await expect.poll(starts).toBe(1);
+    await app.evaluate(() => {
+      const now = Date.now;
+      Date.now = () => now() + 46 * 60000;
+    });
+    const expired = page.getByRole('alert').filter({ hasText: /空闲 45 分钟.*右下角.*重新连接终端/ });
+    await expect(expired).toBeVisible({ timeout: 10000 });
+    await button('重新连接终端').click();
+    await expect(expired).toHaveCount(0);
+    await expect.poll(starts).toBe(2);
     const chatId = await page.evaluate(async () => {
       const agent = await window.yispace.call<{ id: string }>('agent.save', { name: '测试伙伴' });
       return (await window.yispace.call<{ id: string }>('conversation.direct', agent.id)).id;

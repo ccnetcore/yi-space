@@ -43,6 +43,7 @@ function fixture(enabled = true) {
   const call = vi.fn(async (method: string, input: unknown): Promise<unknown> => {
     if (method === 'terminal.open') return { sequence: 1, data: 'screen', truncated: false };
     if (method === 'terminal.acp.open' || method === 'terminal.acp.state') return view;
+    if (method === 'terminal.acp.configure') return { options: view.options };
     if (method === 'attachment.import') return [{ id: 'upload' }];
     if (method === 'terminal.session.create' || method === 'terminal.tasks.create')
       return { id: 'new', workspace: 'private' };
@@ -159,7 +160,9 @@ describe('YiSpace Web work sessions', () => {
     await expect(invoke('configure', { configId: 'model', value: 'invalid' })).rejects.toThrow();
     await invoke('approve', { requestId: 'approval', optionId: 'no' });
     await invoke('answer', { requestId: 'ask', answers: { field: 'name' } });
-    await invoke('configure', { configId: 'model', value: 'demo' });
+    await expect(invoke('configure', { configId: 'model', value: 'demo' })).resolves.toEqual({
+      options: [{ id: 'model', kind: 'model', value: 'demo', choices: [{ value: 'demo', name: 'Demo' }] }],
+    });
     expect(latest).toHaveProperty('modelGroups', [
       { label: '本地工具模型库', models: [{ id: 'demo', name: 'Demo' }] },
     ]);
@@ -174,6 +177,17 @@ describe('YiSpace Web work sessions', () => {
     terminals.emit('work-update', 'agent');
     await vi.waitFor(() => expect(emit).toHaveBeenCalledOnce());
     expect(emit).toHaveBeenCalledWith(peer, { type: 'update', watch: acp.watch });
+    work.dispose();
+  });
+
+  it('pushes just the public choices for an effort change', async () => {
+    const { work, peer, acp, emit, terminals } = fixture();
+    await work.call(peer, { ...acp, op: 'acp' });
+    const option = { id: 'thinking_level', kind: 'effort', value: 'high', choices: [{ value: 'high', name: 'High' }] };
+    terminals.emit('work-update', acp.id, { options: [{ ...option, private: true }], permission: 'private' });
+    await vi.waitFor(() => expect(emit).toHaveBeenCalledWith(peer, {
+      type: 'update', watch: acp.watch, options: [option],
+    }));
     work.dispose();
   });
 

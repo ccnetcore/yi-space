@@ -457,6 +457,7 @@ function TreeBranch({
 }
 function TerminalView({
   windows,
+  sshOffline,
   visible,
   position,
   record,
@@ -464,6 +465,7 @@ function TerminalView({
   report,
 }: {
   windows: boolean;
+  sshOffline: boolean;
   visible: boolean;
   position: { terminal?: number };
   record: TerminalRecord;
@@ -540,6 +542,7 @@ function TerminalView({
     const pending: TerminalEvent[] = [];
     const xterm = new Terminal({
       cursorBlink: true,
+      disableStdin: sshOffline,
       fontFamily: 'Cascadia Mono, Consolas, monospace',
       fontSize,
       scrollback: 5000,
@@ -620,7 +623,7 @@ function TerminalView({
       return false;
     });
     void window.yispace
-      .call<TerminalBuffer>('terminal.open', {
+      .call<TerminalBuffer>(sshOffline ? 'terminal.buffer' : 'terminal.open', sshOffline ? record.id : {
         id: record.id,
         cols: Math.max(20, xterm.cols),
         rows: Math.max(5, xterm.rows),
@@ -658,6 +661,9 @@ function TerminalView({
       resizeTerminal.current = undefined;
     };
   }, [record.id, windows]);
+  useEffect(() => {
+    if (terminal.current) terminal.current.options.disableStdin = sshOffline;
+  }, [sshOffline]);
   useLayoutEffect(() => {
     const xterm = terminal.current;
     if (!visible || !ready || !xterm) return;
@@ -910,6 +916,8 @@ export function TerminalPage({ state, act, active, target, openChat, workspaceFi
   const [sshFilesHidden, setSshFilesHidden] = useState(false);
   const sshSession =
     panelRecord?.target?.kind === 'ssh' && state.hostContext?.mode !== 'remote' ? panelRecord : undefined;
+  const sshPanelProcess = sshSession ? state.terminalProcesses.find((t) => t.id === sshSession.id) : undefined;
+  const sshPanelOffline = sshPanelProcess?.status === 'exited' && !!sshPanelProcess.error;
   const showSshTree = !!sshSession && !sshFilesHidden && visited;
   const { workbench, list, files: tree } = useWorkbenchPanels(
     state.settings, act, 'terminal', showLocalTree || showSshTree,
@@ -1149,7 +1157,7 @@ export function TerminalPage({ state, act, active, target, openChat, workspaceFi
     ? projectAffected.map(t => t.id)
     : confirm ? [confirm.target.id] : []);
   const unsaved = documents.filter(doc => affectedIds.has(doc.owner) && doc.modified);
-  const [restart, setRestart] = useState<{ id: string; name: string }>();
+  const [restart, setRestart] = useState<{ id: string; name: string; ssh?: boolean }>();
   const [restarting, setRestarting] = useState(false);
   const refresh = () =>
     void window.yispace
@@ -1167,6 +1175,15 @@ export function TerminalPage({ state, act, active, target, openChat, workspaceFi
   }, [active]);
   const process = state.terminalProcesses.find((t) => t.id === selected);
   const running = process?.status === 'running';
+  const sshError = record?.target?.kind === 'ssh' && process?.status === 'exited' && process.error;
+  async function reconnectSsh(id: string) {
+    setRestarting(true);
+    try {
+      if (await act('terminal.restart', id)) reconnectView(id);
+    } finally {
+      setRestarting(false);
+    }
+  }
   useEffect(() => {
     if (newSessionId && state.terminalProcesses.some(p => p.id === newSessionId && p.status !== 'starting'))
       setNewSessionId(undefined);
@@ -1236,8 +1253,8 @@ export function TerminalPage({ state, act, active, target, openChat, workspaceFi
       <section className="workbench-main">
         {(error || process?.error) && (
           <p role="alert" className="workbench-error">
-            {error || process?.error}
-            {error && <button onClick={() => setError('')}>关闭</button>}
+            {sshError || error || process?.error}
+            {error && !sshError && <button onClick={() => setError('')}>关闭</button>}
           </p>
         )}
         <div className="terminal-body">
@@ -1283,10 +1300,12 @@ export function TerminalPage({ state, act, active, target, openChat, workspaceFi
               if (!visible) delete position.terminal;
               const canStart = !!record.target || !!(environment && (environment.windows ? environment.powershell : environment.posixShell) && environment[workEngines[record.engine].cliPath]);
               const process = state.terminalProcesses.find(t => t.id === record.id);
+              const sshOffline = record.target?.kind === 'ssh' && process?.status === 'exited' && !!process.error;
               return (
                 <div className="work-session-view">
                   {record.mode === 'acp' ? (
                     <AcpWorkspace
+                      sshOffline={sshOffline}
                       visible={visible}
                       position={position}
                       key={record.id}
@@ -1306,6 +1325,7 @@ export function TerminalPage({ state, act, active, target, openChat, workspaceFi
                     />
                   ) : canStart ? (
                     <TerminalView
+                      sshOffline={sshOffline}
                       windows={!!environment?.windows}
                       visible={visible}
                       position={position}
@@ -1329,7 +1349,13 @@ export function TerminalPage({ state, act, active, target, openChat, workspaceFi
           {showSshTree && sshSession && (
             <>
               <Splitter {...tree.splitter} reverse label="调整 SSH 文件宽度" />
-              <SshFiles key={sshSession.id} id={sshSession.id} width={tree.width} />
+              <SshFiles
+                key={sshSession.id}
+                id={sshSession.id}
+                width={tree.width}
+                visible={active}
+                offline={sshPanelOffline}
+              />
             </>
           )}
           {showLocalTree && panelRecord && <>
@@ -1394,9 +1420,12 @@ export function TerminalPage({ state, act, active, target, openChat, workspaceFi
             )}
             <IconButton
               title="重新连接终端"
+              disabled={restarting || process?.status === 'starting'}
               onClick={() => {
                 setError('');
-                reconnectView(record.id);
+                if (record.target?.kind !== 'ssh') reconnectView(record.id);
+                else if (running) setRestart({ id: record.id, name: record.name, ssh: true });
+                else void reconnectSsh(record.id);
               }}
             >
               <RefreshCw size={15} />
@@ -1595,22 +1624,31 @@ export function TerminalPage({ state, act, active, target, openChat, workspaceFi
       )}
       {restart && (
         <Modal
-          title="配置已保存"
+          title={restart.ssh ? '重新连接 SSH' : '配置已保存'}
           onClose={() => {
             if (!restarting) setRestart(undefined);
           }}
         >
           <div className="workbench-form">
-            <p>是否立即重启「{restart.name}」使配置生效？</p>
-            <small>重启会中断当前运行，随后恢复已记录的会话；其他终端下次启动时生效。</small>
+            {restart.ssh ? (
+              <p>「{restart.name}」仍显示已连接。重新连接会断开当前 SSH，可能中断正在执行的命令。是否继续？</p>
+            ) : <>
+              <p>是否立即重启「{restart.name}」使配置生效？</p>
+              <small>重启会中断当前运行，随后恢复已记录的会话；其他终端下次启动时生效。</small>
+            </>}
             <div className="row">
               <button disabled={restarting} onClick={() => setRestart(undefined)}>
-                稍后生效
+                {restart.ssh ? '取消' : '稍后生效'}
               </button>
               <button
                 className="primary"
                 disabled={restarting}
                 onClick={async () => {
+                  if (restart.ssh) {
+                    setRestart(undefined);
+                    await reconnectSsh(restart.id);
+                    return;
+                  }
                   setRestarting(true);
                   const value = await act('terminal.restart', restart.id);
                   setRestarting(false);
@@ -1622,7 +1660,7 @@ export function TerminalPage({ state, act, active, target, openChat, workspaceFi
                   }
                 }}
               >
-                {restarting ? '正在重启…' : '立即重启'}
+                {restart.ssh ? '重新连接' : restarting ? '正在重启…' : '立即重启'}
               </button>
             </div>
           </div>

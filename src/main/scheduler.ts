@@ -52,6 +52,7 @@ function assignmentSource(message: Message, agentId: string, parts?: string[]): 
 type SendInput = {
   capabilityIds?: string[];
   capabilityNames?: string[];
+  inlineCapabilities?: Message['inlineCapabilities'];
   conversationId: string;
   text: string;
   attachments?: string[];
@@ -276,6 +277,7 @@ export class Scheduler {
       text: input.text,
       capabilityIds: input.capabilityIds,
       capabilityNames: input.capabilityNames,
+      inlineCapabilities: input.inlineCapabilities,
       source: input.source,
       kind: 'text',
       attachments: input.attachments ?? [],

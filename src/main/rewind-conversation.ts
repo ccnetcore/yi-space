@@ -117,6 +117,7 @@ export function rewindConversation(
   return {
     text: target.text,
     inlineMentions: target.inlineMentions,
+    inlineCapabilities: target.inlineCapabilities,
     mentions: target.mentions.filter((id) => id === 'all' || conversation.members.includes(id)),
     attachments: state.attachments.filter((file) => target.attachments.includes(file.id)),
     quote: prior.find((message) => message.id === target.quote?.messageId),

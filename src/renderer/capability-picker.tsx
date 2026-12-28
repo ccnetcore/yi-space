@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
-import { Cable, DollarSign, LayoutGrid, Puzzle, Sparkles, X } from 'lucide-react';
+import { Cable, Check, DollarSign, LayoutGrid, Puzzle, Sparkles, X } from 'lucide-react';
 import { PluginLogo } from './plugin-logo';
 import { SshAvatarIcon, SshMark } from './ssh-ui';
 import {
@@ -7,9 +7,14 @@ import {
   type Capability,
   type CapabilityContext,
   type CapabilityKind,
+  type InlineCapability,
 } from '../shared/capabilities';
 import { workEngines } from '../shared/work-engines';
-import { replaceDraftRange } from './acp-draft-mentions';
+import {
+  detectCapabilityTrigger,
+  replaceDraftRange,
+  type DraftCapabilityMention,
+} from './acp-draft-mentions';
 import type { ChatDraftEntry } from './chat-drafts';
 import { readSelection, resolveSelection, saveSelection } from './session-capabilities';
 import './capabilities.css';
@@ -51,16 +56,18 @@ export function useCapabilityPicker(
   input: RefObject<HTMLTextAreaElement | null>,
   context: CapabilityContext,
   pluginKey: string,
-  { skillsOnly = false, visible = true, workspace, remotePermission }: {
+  { skillsOnly = false, visible = true, workspace, remotePermission, onOpen }: {
     skillsOnly?: boolean;
     visible?: boolean;
     workspace?: string;
     remotePermission?: string;
+    onOpen?: () => void;
   },
 ) {
   const tabs: (CapabilityKind | 'all')[] = skillsOnly ? ['skill', 'ssh'] : ['all', 'extension', 'skill', 'mcp', 'ssh'];
   const singleTab = skillsOnly && remotePermission !== 'full';
   const [range, setRange] = useState<{ start: number; end: number; query: string }>();
+  const rangeRef = useRef(range);
   const [items, setItems] = useState<Capability[]>();
   const [ids, setIds] = useState(() => readSelection(pluginKey));
   const [revision, setRevision] = useState(0);
@@ -79,12 +86,24 @@ export function useCapabilityPicker(
   function updateSelection(next: string[]) {
     saveSelection(pluginKey, next);
     setIds(next);
+    const keep = new Set(next);
+    const current = entry.read().draft;
+    const kept = current.capabilityMentions.filter((ref) => keep.has(ref.key));
+    if (kept.length !== current.capabilityMentions.length) {
+      entry.edit({ capabilityMentions: kept });
+    }
   }
   function refresh() {
     setRevision((value) => value + 1);
   }
   useEffect(() => {
     if (items && selected.length !== ids.length) updateSelection(selected.map((item) => item.id));
+    else {
+      const keep = new Set(ids);
+      const current = entry.read().draft;
+      const kept = current.capabilityMentions.filter((ref) => keep.has(ref.key));
+      if (kept.length !== current.capabilityMentions.length) entry.edit({ capabilityMentions: kept });
+    }
   }, [items, ids]);
   useEffect(() => {
     if (!active) return;
@@ -113,50 +132,89 @@ export function useCapabilityPicker(
     .filter(
       (item) =>
         (tab === 'all' || item.kind === tab) &&
-        !selected.some((ref) => ref.id === item.id) &&
         `${item.name} ${item.description} ${source(item)}`
           .toLowerCase()
           .includes(range?.query.toLowerCase() ?? ''),
     )
     .sort((left, right) => Number(!!left.unavailable) - Number(!!right.unavailable));
-  const available = filtered.filter((item) => !item.unavailable);
+  const available = filtered.filter(
+    (item) => !item.unavailable && (selected.some((ref) => ref.id === item.id) || selected.length < 12),
+  );
+  const activeIndex = Math.min(index, Math.max(0, available.length - 1));
   useEffect(() => {
     panel.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' });
-  }, [index, tab, items]);
+  }, [activeIndex, tab, items]);
   function close() {
+    rangeRef.current = undefined;
     setRange(undefined);
   }
-  function detect(text: string, caret: number) {
-    const match = /(?:^|\s)\$([^\s${}]{0,60})$/u.exec(text.slice(0, caret));
-    if (!match || /^(?:\d|[A-Z_][A-Z_0-9]+$)/.test(match[1]) || draft.replyTo || sending) {
+  function detect(text: string, caret: number, inserted: string) {
+    const current = entry.read();
+    if (current.draft.replyTo || current.sending) {
       close();
       return;
     }
-    if (!open) refresh();
-    setRange({ start: caret - match[1].length - 1, end: caret, query: match[1] });
+    const boundStarts = new Set(current.draft.capabilityMentions.map((ref) => ref.start));
+    const hasMatch = items
+      ? (query: string) => {
+          const lower = query.toLowerCase();
+          return items.some(
+            (item) =>
+              !item.unavailable &&
+              `${item.name} ${item.description} ${source(item)}`.toLowerCase().includes(lower),
+          );
+        }
+      : undefined;
+    const match = detectCapabilityTrigger(text, caret, inserted, rangeRef.current?.start, boundStarts, hasMatch);
+    if (!match) {
+      close();
+      return;
+    }
+    if (!rangeRef.current) {
+      onOpen?.();
+      refresh();
+    }
+    rangeRef.current = match;
+    setRange(match);
     setIndex(0);
   }
   function choose(item: Capability) {
-    if (!range || sending || item.unavailable || selected.length >= 12) return;
-    const next = replaceDraftRange(draft.text, draft.agentMentions, range.start, range.end, '');
-    entry.edit(next);
-    updateSelection([...selected.map((ref) => ref.id), item.id]);
+    const activeRange = rangeRef.current ?? range;
+    const alreadySelected = selected.some((ref) => ref.id === item.id);
+    if (!activeRange || sending || item.unavailable || (!alreadySelected && selected.length >= 12)) return;
+    const current = entry.read().draft;
+    const label = '$' + item.name;
+    const needsSpace = current.text[activeRange.end] !== ' ';
+    const value = needsSpace ? label + ' ' : label;
+    const edit = replaceDraftRange(
+      current.text,
+      current.agentMentions,
+      activeRange.start,
+      activeRange.end,
+      value,
+      current.capabilityMentions,
+    );
+    edit.capabilityMentions.push({ key: item.id, label, start: activeRange.start, kind: item.kind });
+    edit.capabilityMentions.sort((left, right) => left.start - right.start);
+    entry.edit(edit);
+    if (!alreadySelected) updateSelection([...selected.map((ref) => ref.id), item.id]);
     close();
+    const caret = activeRange.start + label.length + (needsSpace ? 1 : 0);
     requestAnimationFrame(() => {
       input.current?.focus();
-      input.current?.setSelectionRange(range.start, range.start);
+      input.current?.setSelectionRange(caret, caret);
     });
   }
   function handle(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (!range || event.nativeEvent.isComposing) return false;
+    if (!rangeRef.current || event.nativeEvent.isComposing) return false;
     if (event.key === 'Escape') close();
     else if (event.key === 'Tab' && !singleTab) {
       setTab(tabs[(tabs.indexOf(tab) + (event.shiftKey ? tabs.length - 1 : 1)) % tabs.length]);
       setIndex(0);
     } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
       const size = Math.max(1, available.length);
-      setIndex((index + (event.key === 'ArrowDown' ? 1 : -1) + size) % size);
-    } else if (event.key === 'Enter' && !event.shiftKey && available[index]) choose(available[index]);
+      setIndex((activeIndex + (event.key === 'ArrowDown' ? 1 : -1) + size) % size);
+    } else if (event.key === 'Enter' && !event.shiftKey && available[activeIndex]) choose(available[activeIndex]);
     else {
       if (['ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter'].includes(event.key)) close();
       return false;
@@ -165,11 +223,25 @@ export function useCapabilityPicker(
     return true;
   }
   function show() {
+    onOpen?.();
     refresh();
     const caret = input.current?.selectionStart ?? draft.text.length;
+    const next = { start: caret, end: input.current?.selectionEnd ?? caret, query: '' };
     input.current?.focus();
     setIndex(0);
-    setRange({ start: caret, end: caret, query: '' });
+    rangeRef.current = next;
+    setRange(next);
+  }
+  function inlineFor(mentions: DraftCapabilityMention[]): InlineCapability[] | undefined {
+    if (!hasSelection || !selected.length || !mentions.length) return undefined;
+    const byId = new Map(selected.map((item) => [item.id, item]));
+    const valid = mentions.flatMap((ref) => {
+      const item = byId.get(ref.key);
+      return item && ref.label === '$' + item.name
+        ? [{ id: item.id, start: ref.start, label: ref.label, kind: item.kind }]
+        : [];
+    });
+    return valid.length ? valid : undefined;
   }
   const trigger = (
     <button
@@ -235,26 +307,34 @@ export function useCapabilityPicker(
             </div>
           )}
           <div role="listbox" aria-label={skillsOnly ? '会话技能' : '会话插件'}>
-            {selected.length >= 12 ? (
-              <p>每个会话最多选择 12 项</p>
-            ) : filtered.length ? (
-              filtered.map((item, position) => {
+            {filtered.length ? (
+              filtered.map((item) => {
+                const picked = selected.some((ref) => ref.id === item.id);
+                const disabledOption = !!item.unavailable || (!picked && selected.length >= 12);
                 return (
                   <button
                     type="button"
                     role="option"
                     key={item.id}
-                    disabled={!!item.unavailable}
-                    aria-selected={position === index && !item.unavailable}
-                    title={item.unavailable || item.path || item.description}
+                    className={picked ? 'is-picked' : undefined}
+                    disabled={disabledOption}
+                    aria-selected={!disabledOption && available[activeIndex]?.id === item.id}
+                    title={
+                      item.unavailable ||
+                      (!picked && selected.length >= 12 ? '每个会话最多选择 12 项' : item.path || item.description)
+                    }
                     onClick={() => choose(item)}
                   >
                     <CapabilityIcon item={item} size={20} />
                     <span>
                       <strong>{item.name}</strong>
-                      <small>{item.unavailable || item.description || item.path}</small>
+                      <small>
+                        {item.unavailable ||
+                          (!picked && selected.length >= 12 ? '每个会话最多选择 12 项' : item.description || item.path)}
+                      </small>
                     </span>
                     <small>{source(item)}</small>
+                    {picked && <Check size={14} className="cap-picked" aria-hidden="true" />}
                   </button>
                 );
               })
@@ -279,6 +359,7 @@ export function useCapabilityPicker(
     refresh,
     hasSelection,
     restoring,
+    inlineFor,
     ids: hasSelection && selected.length ? selected.map((item) => item.id) : undefined,
   };
 }

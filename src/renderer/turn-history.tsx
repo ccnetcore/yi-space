@@ -44,6 +44,7 @@ export function TurnHistory({
             )}
             <Markdown
               inlineMentions={message.inlineMentions}
+              inlineCapabilities={message.inlineCapabilities}
               remarkPlugins={[remarkGfm]}
               components={{
                 pre: CopyableCode,

@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { SFTPStream } from 'ssh2-streams';
 import { afterEach, expect, test, vi } from 'vitest';
-import { sshRequest } from '../src/main/ssh-file-transfer';
+import { runFile } from '../src/main/local-tools';
+import { formatOctal, formatPermissions, sshRequest } from '../src/main/ssh-file-transfer';
 import { withSftp } from '../src/main/ssh-sftp';
 import { publicKeyOptions } from '../src/shared/ssh';
 
@@ -12,6 +13,7 @@ vi.mock('node:child_process', async (original) => ({
   ...(await original<typeof import('node:child_process')>()),
   spawn: vi.fn(),
 }));
+vi.mock('../src/main/local-tools', () => ({ runFile: vi.fn() }));
 
 const connection = {
   file: 'ssh',
@@ -111,4 +113,92 @@ test('restores the original file when basic SFTP cannot publish an overwrite', a
     ['/stage', '/original'],
     ['/stage.previous', '/original'],
   ]);
+});
+
+test('formats POSIX permission strings and octal values including special bits', () => {
+  expect(formatPermissions(0o100644)).toBe('-rw-r--r--');
+  expect(formatPermissions(0o040755)).toBe('drwxr-xr-x');
+  expect(formatPermissions(0o120777)).toBe('lrwxrwxrwx');
+  expect(formatPermissions(0o104755)).toBe('-rwsr-xr-x');
+  expect(formatPermissions(0o041777)).toBe('drwxrwxrwt');
+  expect(formatOctal(0o100644)).toBe('0644');
+  expect(formatOctal(0o104755)).toBe('4755');
+});
+
+test('returns file properties via SFTP lstat/readlink, supports dir usage and chmod with root/symlink guards', async () => {
+  vi.mocked(runFile).mockResolvedValueOnce({
+    code: 0,
+    stdout: 'deploy\tstaff\t1700000500\t98765\t2\n',
+    stderr: '',
+  });
+  const { server } = subsystem();
+  server.on('LSTAT', (id) =>
+    server.attrs(id, { mode: 0o120777, uid: 1000, gid: 20, atime: 200, mtime: 300, size: 12 }),
+  );
+  server.on('READLINK', (id) => server.name(id, [{ filename: '/opt/app/current', longname: '', attrs: attributes }]));
+  server.on('STAT', (id) => server.attrs(id, { ...attributes, mode: 0o040755 }));
+
+  const stat = await sshRequest<{
+    name: string;
+    type: string;
+    directory: boolean;
+    link: boolean;
+    linkTarget?: string;
+    permissions: string;
+    octal: string;
+    owner?: string;
+    group?: string;
+    ctime?: number;
+    inode?: number;
+    links?: number;
+  }>(connection, { action: 'stat', path: '/tmp/app-link' });
+
+  expect(stat).toMatchObject({
+    name: 'app-link',
+    type: 'symlink',
+    directory: true,
+    link: true,
+    linkTarget: '/opt/app/current',
+    permissions: 'lrwxrwxrwx',
+    octal: '0777',
+    owner: 'deploy',
+    group: 'staff',
+    ctime: 1700000500000,
+    inode: 98765,
+    links: 2,
+  });
+
+  // Dir usage fast shell path
+  vi.mocked(runFile).mockResolvedValueOnce({ code: 0, stdout: '65536\t12\t4\n', stderr: '' });
+  await expect(sshRequest(connection, { action: 'usage', path: '/tmp' })).resolves.toEqual({
+    bytes: 65536,
+    files: 12,
+    directories: 4,
+  });
+
+  // Reject chmod on root
+  await expect(sshRequest(connection, { action: 'chmod', path: '/', mode: 0o755 })).rejects.toThrow('根目录');
+
+  // Chmod on regular file updates mode via SETSTAT (gracefully tolerates failed shell stat probe)
+  vi.mocked(runFile).mockResolvedValueOnce({ code: 1, stdout: '', stderr: 'no shell' });
+  const { server: chmodServer } = subsystem();
+  let currentMode = 0o100644;
+  const appliedModes: number[] = [];
+  chmodServer.on('LSTAT', (id) =>
+    chmodServer.attrs(id, { ...attributes, mode: currentMode, size: 42 }),
+  );
+  chmodServer.on('SETSTAT', (id, _path, attrs) => {
+    const mode = Number(attrs.mode);
+    appliedModes.push(mode);
+    currentMode = 0o100000 | (mode & 0o7777);
+    chmodServer.status(id, SFTPStream.STATUS_CODE.OK);
+  });
+
+  const updated = await sshRequest<{ mode: number; permissions: string; octal: string }>(connection, {
+    action: 'chmod',
+    path: '/tmp/script.sh',
+    mode: 0o755,
+  });
+  expect(appliedModes).toEqual([0o755]);
+  expect(updated).toMatchObject({ mode: 0o755, permissions: '-rwxr-xr-x', octal: '0755' });
 });

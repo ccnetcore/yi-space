@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Compass,
+  Copy,
   Gift,
   PartyPopper,
   RotateCcw,
@@ -12,9 +13,12 @@ import {
 import {
   LEARNING_MANIFESTO_AUTHOR,
   LEARNING_MANIFESTO_QUOTE,
+  LEARNING_PRIZE_COUPON_VALID_DAYS,
   LEARNING_TASKS,
   LEARNING_TIERS,
+  formatLearningCouponTime,
   getLearningSummary,
+  type LearningPrizeCoupon,
   type LearningState,
 } from '../shared/learning';
 import { Modal } from './ui';
@@ -78,9 +82,24 @@ export function LearningChecklistPanel({
   const { t, translateText } = useI18n();
   const [submitting, setSubmitting] = useState(false);
   const [prizeModalOpen, setPrizeModalOpen] = useState(false);
+  const [localCoupon, setLocalCoupon] = useState<LearningPrizeCoupon | undefined>(
+    learning?.prizeCoupon,
+  );
+  const [couponCopied, setCouponCopied] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const accepted = Boolean(learning?.accepted);
   const { totalCount, completedCount, percent, allCompleted, completedTasks, completedSteps } =
     getLearningSummary(learning);
+  const prizeCoupon = learning?.prizeCoupon ?? localCoupon;
+  const prizeUnlocked = allCompleted || Boolean(prizeCoupon);
+
+  useEffect(() => {
+    if (learning?.prizeCoupon) {
+      setLocalCoupon(learning.prizeCoupon);
+    }
+  }, [learning?.prizeCoupon]);
+
+  useEffect(() => () => clearTimeout(copyTimerRef.current), []);
 
   const selectedTask =
     LEARNING_TASKS.find((task) => task.code === learning?.selectedTaskCode) ?? LEARNING_TASKS[0];
@@ -107,9 +126,28 @@ export function LearningChecklistPanel({
   }
 
   async function handleOpenPrize() {
+    setCouponCopied(false);
     setPrizeModalOpen(true);
-    await markLearningPrizeViewed();
+    const updated = await markLearningPrizeViewed();
+    if (updated?.prizeCoupon) {
+      setLocalCoupon(updated.prizeCoupon);
+    }
     await onChanged();
+  }
+
+  async function handleCopyCoupon(code: string) {
+    try {
+      await window.yispace.call('clipboard.write', code);
+    } catch {
+      try {
+        await navigator.clipboard.writeText(code);
+      } catch {
+        return;
+      }
+    }
+    setCouponCopied(true);
+    clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCouponCopied(false), 1800);
   }
 
   if (!accepted) {
@@ -215,7 +253,7 @@ export function LearningChecklistPanel({
             </div>
           </div>
 
-          {allCompleted && (
+          {prizeUnlocked && (
             <button
               type="button"
               className="learning-prize-unlock-btn"
@@ -349,17 +387,88 @@ export function LearningChecklistPanel({
       </div>
 
       {prizeModalOpen && (
-        <Modal title="神秘大奖 · 通关荣誉" onClose={() => setPrizeModalOpen(false)}>
-          <div className="learning-prize-modal-body">
+        <Modal
+          title="神秘大奖 · 通关荣誉"
+          className="learning-prize-modal"
+          onClose={() => setPrizeModalOpen(false)}
+        >
+          <div className="learning-prize-modal-body" data-testid="learning-prize-modal">
             <div className="learning-prize-emblem">
               <Trophy size={32} />
             </div>
             <h3>恭喜通关 YiSpace 全部试炼！</h3>
-            <p>
-              {t('settings.learning.prizeModalLine1', { count: totalCount })}
-              <br />
-              {t('settings.learning.prizeModalLine2')}
-            </p>
+            <p>{t('settings.learning.prizeModalLine1', { count: totalCount })}</p>
+
+            {prizeCoupon && (
+              <div className="learning-prize-coupon-card" data-testid="learning-prize-coupon">
+                <div className="learning-prize-coupon-top">
+                  <div className="learning-prize-coupon-title-group">
+                    <span className="learning-prize-coupon-badge">
+                      <Gift size={13} aria-hidden="true" />
+                      {t('settings.learning.couponBadge')}
+                    </span>
+                    <strong className="learning-prize-coupon-name">
+                      {t('settings.learning.couponTitle')}
+                    </strong>
+                  </div>
+                  <div className="learning-prize-coupon-amount" aria-hidden="true">
+                    <small>¥</small>
+                    <span>20</span>
+                  </div>
+                </div>
+
+                <div className="learning-prize-coupon-divider" aria-hidden="true" />
+
+                <div className="learning-prize-coupon-code-section">
+                  <span className="learning-prize-coupon-code-label">
+                    {t('settings.learning.couponCodeLabel')}
+                  </span>
+                  <div className="learning-prize-coupon-code-row">
+                    <code
+                      className="learning-prize-coupon-code"
+                      data-testid="learning-prize-coupon-code"
+                    >
+                      {prizeCoupon.code}
+                    </code>
+                    <button
+                      type="button"
+                      className="learning-prize-copy-btn"
+                      onClick={() => void handleCopyCoupon(prizeCoupon.code)}
+                    >
+                      {couponCopied ? (
+                        <Check size={13} aria-hidden="true" />
+                      ) : (
+                        <Copy size={13} aria-hidden="true" />
+                      )}
+                      <span>
+                        {couponCopied
+                          ? t('settings.learning.couponCopied')
+                          : t('settings.learning.couponCopy')}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="learning-prize-coupon-meta">
+                  <span>
+                    {t('settings.learning.couponValidity', {
+                      days: LEARNING_PRIZE_COUPON_VALID_DAYS,
+                      expiresAt: formatLearningCouponTime(prizeCoupon.expiresAt),
+                    })}
+                  </span>
+                  {Date.now() > prizeCoupon.expiresAt && (
+                    <span className="learning-prize-coupon-expired">
+                      {t('settings.learning.couponExpired')}
+                    </span>
+                  )}
+                </div>
+                <p className="learning-prize-coupon-usage">
+                  {t('settings.learning.couponUsageNote')}
+                </p>
+              </div>
+            )}
+
+            <p className="learning-prize-footnote">{t('settings.learning.prizeModalLine2')}</p>
             <button
               type="button"
               className="primary"

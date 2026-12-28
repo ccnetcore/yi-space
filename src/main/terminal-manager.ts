@@ -6,7 +6,7 @@ import { acpRequestError } from './acp-turn-result';
 import { AcpTaskService, delegationInstructions } from './acp-tasks';
 import { chatDelegationTargets } from '../shared/acp-tasks';
 import type { Scheduler } from './scheduler';
-import { capabilityIds, type Capabilities } from './capabilities';
+import { capabilityIds, inlineCapabilities, type Capabilities } from './capabilities';
 import { randomUUID } from 'node:crypto';
 import { AcpTaskMcp } from './acp-task-mcp';
 import { RemoteWorkAcp, remoteEndpoint } from './remote-work-acp';
@@ -30,6 +30,7 @@ import { GitManager } from './git-manager';
 import { parseTerminalArguments } from '../shared/terminal-command';
 import { TerminalConfig } from './terminal-config';
 import { findServer, sessionTarget, shellLaunch, sshAcpLaunch } from './ssh';
+import { defaultSshIdleMinutes } from '../shared/ssh';
 import { usesYxCatalog } from '../shared/model-catalog';
 import { compareListOrder, moveListEntry } from '../shared/list-order';
 import type { YxUsageReporter } from './yxai-usage-report';
@@ -42,6 +43,10 @@ import type {
 } from '../shared/workbench';
 
 const ID = z.string().min(1).max(150);
+
+function sessionScope(record?: Pick<TerminalRecord, 'target' | 'remoteEndpoint'>) {
+  return record?.target?.kind === 'ssh' ? 'ssh:' + record.target.serverId : record?.remoteEndpoint;
+}
 
 function remoteKeyFile(slot?: TerminalRecord['remoteKeySlot']) {
   return slot === 'alternate' ? 'remote-key-alt.bin' : 'remote-key.bin';
@@ -74,6 +79,8 @@ export class TerminalManager extends EventEmitter {
   private config: TerminalConfig;
   private live = new Map<string, Live>();
   private acp = new Map<string, WorkAcp>();
+  private sshIdle = new Map<string, { lastActivity: number; files: number }>();
+  private sshTimer?: NodeJS.Timeout;
   private transitions = new Map<string, Promise<unknown>>();
   private deletingProjects = new Set<string>();
   private openingSessions = new Map<string, string>();
@@ -135,7 +142,9 @@ export class TerminalManager extends EventEmitter {
     this.tasks.start();
   }
   get busy() {
-    return [...this.live.values()].some((v) => v.status === 'running') || this.starting.size > 0 || this.acp.size > 0 || this.transitions.size > 0;
+    return this.starting.size > 0 || this.transitions.size > 0 ||
+      [...this.live.values()].some(terminal => terminal.status === 'running') ||
+      [...this.acp.values()].some(session => session.busy);
   }
   isOpenAcp(id: string) {
     const record = this.store.state.terminals.find(t => t.id === id);
@@ -163,7 +172,8 @@ export class TerminalManager extends EventEmitter {
         command: acp && target?.kind === 'ssh' ? 'SSH · ' + workEngines[engine].adapter
           : acp ? [workEngines[engine].adapter, ...localAcpArgs(engine, acpPermission)].join(' ') : terminal?.command,
         pendingMode: this.pendingModes.get(id),
-        error,
+        error: error && target?.kind === 'ssh' && !opening && status !== 'running'
+          ? error.replace(/。?$/, '。') + '请点击右下角的「重新连接终端」按钮重新连接。' : error,
       });
     }
     return processes;
@@ -172,6 +182,61 @@ export class TerminalManager extends EventEmitter {
     const terminal = this.live.get(id);
     const acp = this.acp.get(id)?.state;
     return acp?.working || !!acp?.queued.length || (terminal?.status === 'running' && terminal.session?.working);
+  }
+  private watchSsh({ id, target }: TerminalRecord) {
+    if (target?.kind !== 'ssh') return;
+    this.sshIdle.set(id, { lastActivity: Date.now(), files: 0 });
+    this.sshTimer ??= setInterval(() => this.checkSshIdle(), 5000).unref();
+  }
+  private unwatchSsh(id: string) {
+    if (!this.sshIdle.delete(id) || this.sshIdle.size) return;
+    clearInterval(this.sshTimer);
+    this.sshTimer = undefined;
+  }
+  private sshActivity(id: string) {
+    const idle = this.sshIdle.get(id);
+    if (idle) idle.lastActivity = Date.now();
+  }
+  async withSshFiles<Result>(id: string, run: () => Promise<Result>) {
+    const idle = this.sshIdle.get(id);
+    if (!idle) return run();
+    idle.files++;
+    try {
+      return await run();
+    } finally {
+      idle.files--;
+      idle.lastActivity = Date.now();
+    }
+  }
+  private checkSshIdle() {
+    const minutes = this.store.state.settings.sshIdleTimeoutMinutes ?? defaultSshIdleMinutes;
+    if (this.closed || !minutes) return;
+    const cutoff = Date.now() - minutes * 60000;
+    for (const [id, idle] of this.sshIdle) {
+      if (idle.lastActivity > cutoff || idle.files || this.transitions.has(id)) continue;
+      const session = this.acp.get(id);
+      if (session && (!session.state.connected || this.turnActive(id) || session.state.approvals?.length ||
+          session.state.questions?.length || session.turnStatus === 'waiting')) continue;
+      this.unwatchSsh(id);
+      const operation = this.expireSsh(id, minutes).finally(() => {
+        if (this.transitions.get(id) === operation) this.transitions.delete(id);
+      });
+      this.transitions.set(id, operation);
+    }
+  }
+  private async expireSsh(id: string, minutes: number) {
+    try {
+      const live = this.live.get(id);
+      if (live?.status === 'running') {
+        this.stop(id);
+        await live.exited;
+      } else await this.closeAcp(id);
+      this.processErrors.set(id, `SSH 已空闲 ${minutes} 分钟，连接已自动断开。`);
+      this.logs?.write('info', 'ssh.idle_timeout', { terminalId: id, minutes });
+    } catch (error) {
+      this.processErrors.set(id, `关闭 SSH 连接失败：${(error as Error).message}`);
+    }
+    this.emit('changed');
   }
   private finishPendingSwitch(id: string) {
     const mode = this.pendingModes.get(id);
@@ -218,17 +283,19 @@ export class TerminalManager extends EventEmitter {
       }
     });
   }
-  private assertSessionOwner(id: string, sessionId?: string, endpoint = this.store.state.terminals.find(t => t.id === id)?.remoteEndpoint) {
+  private assertSessionOwner(id: string, sessionId?: string, scope = sessionScope(this.store.state.terminals.find(item => item.id === id))) {
     if (!sessionId) return;
     const uuid = sessionId.toLowerCase();
     // Use the first saved owner for legacy records already sharing a thread.
-    const owner = this.store.state.terminals.find(t => t.remoteEndpoint === endpoint && t.sessionId?.toLowerCase() === uuid);
+    const owner = this.store.state.terminals.find(item => sessionScope(item) === scope && item.sessionId?.toLowerCase() === uuid);
     if (owner && owner.id !== id)
       throw new Error(owner.archivedAt ? '此会话已归档（「' + owner.name + '」），请在设置 → 数据管理 → 归档数据中恢复。' : '此会话已在项目列表中，请打开「' + owner.name + '」。');
     const opening = this.openingSessions.get(uuid);
-    if (!endpoint && opening && opening !== id) throw new Error('此会话正在其他会话记录中打开。');
+    if (!scope && opening && opening !== id) throw new Error('此会话正在其他会话记录中打开。');
     for (const [key, session] of this.acp)
-      if (key !== id && session.endpoint === endpoint && session.sessionId?.toLowerCase() === uuid) throw new Error('此会话已在其他会话记录中打开。');
+      if (key !== id && session.state.connected && session.sessionId?.toLowerCase() === uuid &&
+          sessionScope(this.store.state.terminals.find(item => item.id === key) ?? { remoteEndpoint: session.endpoint }) === scope)
+        throw new Error('此会话已在其他会话记录中打开。');
   }
   private captureSession(record: TerminalRecord, current: Live) {
     if (!current.session || this.closed || this.live.get(record.id) !== current || current.error) return;
@@ -289,7 +356,9 @@ export class TerminalManager extends EventEmitter {
   private async start(record: TerminalRecord, cols: number, rows: number) {
     if (this.closed) throw new Error('应用正在退出');
     this.assertSessionOwner(record.id, record.sessionId);
-    if (this.live.get(record.id)?.status === 'running') return this.buffer(record.id);
+    const previous = this.live.get(record.id);
+    if (previous?.status === 'running') return this.buffer(record.id);
+    if (record.target?.kind === 'ssh' && previous) await previous.exited;
     if (this.starting.has(record.id)) throw new Error('终端正在启动');
     this.starting.add(record.id);
     try {
@@ -342,8 +411,10 @@ export class TerminalManager extends EventEmitter {
       };
       current.timer?.unref();
       this.live.set(record.id, current);
+      this.watchSsh(record);
       child.onData((data) => {
         if (this.live.get(record.id) !== current) return;
+        if (data) this.sshActivity(record.id);
         if (session) {
           const prefix = session.prefix;
           const finished = session.finished;
@@ -378,6 +449,11 @@ export class TerminalManager extends EventEmitter {
           }
         }
         if (!this.closed && this.live.get(record.id) === current) {
+          this.unwatchSsh(record.id);
+          if (naturallyExited && record.target?.kind === 'ssh' && exitCode !== 0) {
+            current.error = `SSH 连接已断开（退出码 ${exitCode}）。`;
+            this.logs?.write('info', 'ssh.terminal_exit', { terminalId: record.id, exitCode });
+          }
           try {
             this.captureSession(record, current);
           } catch {}
@@ -403,6 +479,7 @@ export class TerminalManager extends EventEmitter {
   stop(id: string) {
     const current = this.live.get(id);
     if (!current || current.status !== 'running') return;
+    this.unwatchSsh(id);
     try {
       this.captureSession(this.record(id), current);
     } catch {}
@@ -493,6 +570,7 @@ export class TerminalManager extends EventEmitter {
           throw new Error('会话已归档，请先恢复后再操作');
         if (accepting && (!accepting() || !this.isOpenAcp(key))) throw new Error('绑定已更换或桌面端会话未开启');
         const starting =
+          (method === 'terminal.restart' && this.record(key).target?.kind === 'ssh') ||
           (method === 'terminal.open' && this.live.get(key)?.status !== 'running') ||
           (method === 'terminal.acp.open' && !this.acp.get(key)?.state.connected);
         if (!starting) return this.dispatch(method, raw, onReply);
@@ -531,7 +609,7 @@ export class TerminalManager extends EventEmitter {
   }
   private async connectAcp(record: TerminalRecord, interrupted?: { promptId: string; queuePaused: boolean }, strictOptions = false) {
     if (this.closed) throw new Error('应用正在退出');
-    this.assertSessionOwner(record.id, record.sessionId);
+    this.assertSessionOwner(record.id, record.sessionId, sessionScope(record));
     const previous = this.acp.get(record.id);
     if (previous?.state.connected) return { sessionId: previous.sessionId!, state: previous.state };
     if (previous) await previous.close();
@@ -554,13 +632,23 @@ export class TerminalManager extends EventEmitter {
       const apiKey = await this.remoteApiKey(record);
       remote = new RemoteWorkAcp(record.remoteEndpoint, apiKey, record.workspace, this.runtimeExecutable,
         record.acpModel?.trim() || record.remoteDefaultModel || DEFAULT_REMOTE_ACP_MODEL,
-        () => this.store.state.terminals.find(t => t.id === record.id)?.remotePermission ?? record.remotePermission ?? DEFAULT_REMOTE_PERMISSION, log);
+        () => this.store.state.terminals.find(t => t.id === record.id)?.remotePermission ?? record.remotePermission ?? DEFAULT_REMOTE_PERMISSION,
+        log, record.acpReasoningEffort);
     }
     let previousTurn = 'idle';
     let connected = false;
     const mcpServers = local ? await this.taskMcp.mount(record.id) : [];
-    const session = new WorkAcp(record, env, environment, () => {
+    const session = new WorkAcp(record, env, environment, optionsOnly => {
       if (this.acp.get(record.id) !== session) return;
+      if (optionsOnly) {
+        const { options, permission } = session.state;
+        this.emit('work-update', record.id, { options, permission });
+        return;
+      }
+      if (ssh) {
+        if (session.state.connected) this.sshActivity(record.id);
+        else this.unwatchSsh(record.id);
+      }
       if (connected && !session.state.connected) this.tasks.disconnected(record.id);
       this.tasks.activity(record.id);
       if (previousTurn !== session.turnStatus || connected !== session.state.connected) {
@@ -572,7 +660,10 @@ export class TerminalManager extends EventEmitter {
       this.finishPendingSwitch(record.id);
     }, remote, remote ? new RemoteAcpHistory(join(dbDir,'history.sqlite')) : undefined, log, mcpServers, {
       started: inputId => this.tasks.started(record.id, inputId),
-      finished: (inputId, result, reply) => this.tasks.finished(record.id, inputId, result, reply),
+      finished: (inputId, result, reply) => {
+        if (ssh && this.acp.get(record.id) === session) this.sshActivity(record.id);
+        return this.tasks.finished(record.id, inputId, result, reply);
+      },
       discarded: inputId => this.tasks.discarded(record.id, inputId),
     }, local ? this.taskMcp.stdio(record.id) : undefined, (model, usage) => {
       void this.usageReporter?.add(model, usage);
@@ -581,7 +672,7 @@ export class TerminalManager extends EventEmitter {
     try {
       const sessionId = await session.open();
       if (!UUID.test(sessionId) || this.closed) throw new Error('无法获取有效的会话 ID');
-      this.assertSessionOwner(record.id, sessionId, record.remoteEndpoint);
+      this.assertSessionOwner(record.id, sessionId, sessionScope(record));
       if (!remote) for (const kind of ['model', 'effort'] as const) {
         const codex = record.engine === 'codex';
         const desired = kind === 'model' ? record.acpModel : record.acpReasoningEffort;
@@ -604,6 +695,10 @@ export class TerminalManager extends EventEmitter {
         this.saveSession(record.id, sessionId);
       log('connected', { sessionId }, 'info');
       if (previous) session.restoreQueue(previous, interrupted);
+      if (ssh && session.state.connected) {
+        connected = true;
+        this.watchSsh(record);
+      }
       this.tasks.connected(record.id);
       return { sessionId, state: session.state };
     } catch (error) {
@@ -615,14 +710,20 @@ export class TerminalManager extends EventEmitter {
       throw error;
     }
   }
-  private async closeAcp(id: string) {
+  private async closeAcp(id: string, preserveQueue = false) {
     const session = this.acp.get(id);
     if (!session) return;
-    await session.close();
-    this.tasks.disconnected(id);
-    if (this.acp.get(id) === session) this.acp.delete(id);
-    this.emit('work-update', id);
-    this.emit('changed');
+    this.unwatchSsh(id);
+    try {
+      await session.close();
+    } finally {
+      if (this.acp.get(id) === session) {
+        if (!preserveQueue || !session.state.queued.length) this.acp.delete(id);
+        this.tasks.disconnected(id);
+        this.emit('work-update', id);
+        this.emit('changed');
+      }
+    }
   }
   private async removeSessionStorage(record: TerminalRecord) {
     this.pendingModes.delete(record.id);
@@ -736,6 +837,7 @@ export class TerminalManager extends EventEmitter {
         const opened = await this.connectAcp(pending);
         if (remote) {
           sessionSettings.acpModel = opened.state.options?.find(option => option.kind === 'model')?.value || sessionSettings.acpModel;
+          sessionSettings.acpReasoningEffort = opened.state.options?.find(option => option.kind === 'effort')?.value || undefined;
         }
         if (p.engine === 'antigravity') sessionId = opened.sessionId;
       }
@@ -832,13 +934,14 @@ export class TerminalManager extends EventEmitter {
         try { return history.image(imageId); } finally { history.close(); }
       }
       case 'terminal.acp.send': {
-        const { id, text: original, attachments, mentions, inlineMentions, capabilityIds: ids } = z.object({
+        const { id, text: original, attachments, mentions, inlineMentions, capabilityIds: ids, inlineCapabilities: rawInlineCapabilities } = z.object({
           capabilityIds,
+          inlineCapabilities,
           id: ID, text: z.string().max(128000), attachments: z.array(ID).max(10).default([]),
           mentions: z.array(ID).max(30).default([]),
           inlineMentions: z.array(z.object({ id: ID, start: z.number().int().nonnegative(), label: z.string().startsWith('@').max(160) })).max(120).optional(),
         }).parse(raw);
-        const text = inlineMentions?.length ? original : original.trim();
+        const text = inlineMentions?.length || rawInlineCapabilities?.length ? original : original.trim();
         if (!text.trim() && !attachments.length) throw new Error('请输入指令或添加文件');
         const files = attachments.map(key => {
           const file = this.store.state.attachments.find(f => f.id === key);
@@ -873,12 +976,13 @@ export class TerminalManager extends EventEmitter {
           (selectedChats.length ? 'contact 为联系人私聊，direct 为指定私聊，group 为指定群聊。无需 list_agents 查找聊天目标。prompt 将发到对应聊天中，仅包含委派所需的内容，不要转发无关上下文。' : '') +
           '\n</yispace_agent_references>' : text;
         const inputId = randomUUID();
-        const names=await this.capabilities?.authorize({terminalId:id},ids);
+        const { capabilityNames: names, inlineCapabilities: validatedCapabilities } =
+          (await this.capabilities?.authorizeInline({ terminalId: id }, text, ids, rawInlineCapabilities)) ?? {};
         const prepare = ids?.length && this.capabilities ? () => this.capabilities!.resolve({terminalId:id},ids,this.record(id).name,this.record(id).acpModel ?? '') : undefined;
         this.tasks.selectChats(id, inputId, selectedChats);
         try {
           const sync = !onReply ? this.localAcpTurn?.(id, inputId) : undefined;
-          await session.send(prompt, files, onReply ?? (sync && (reply => sync('reply', reply))), inputId,prepare,names);
+          await session.send(prompt, files, onReply ?? (sync && (reply => sync('reply', reply))), inputId, prepare, names, validatedCapabilities);
           sync?.('input', `我\n${text}${files.length ? '\n[包含附件，请在 YiSpace 查看]' : ''}`);
         } catch (error) {
           this.tasks.selectChats(id, inputId, []);
@@ -955,7 +1059,7 @@ export class TerminalManager extends EventEmitter {
         return true;
       }
       case 'terminal.acp.configure': {
-        const p = z.object({id: ID, configId: ID, value: z.string().trim().min(1).max(1024)}).parse(raw);
+        const p = z.object({id: ID, configId: ID, value: z.string().trim().min(1).max(1024), optionsOnly: z.boolean().optional()}).parse(raw);
         const session = this.acp.get(p.id);
         if (!session?.state.connected || session.state.working || session.state.queued.length)
           throw new Error('请在当前执行结束后切换配置');
@@ -964,16 +1068,6 @@ export class TerminalManager extends EventEmitter {
         const kind = option?.kind ?? (Object.hasOwn(kinds, p.configId) ? kinds[p.configId as keyof typeof kinds] : undefined);
         if (!kind) throw new Error('适配器未提供此选项');
         const record = this.record(p.id);
-        if (record.remoteEndpoint) {
-          if (kind !== 'model') throw new Error('远程 ACP 接口未提供思考等级配置');
-          if (!await session.tryConfigure('model', p.value)) throw new Error('远程服务未接受此模型 ID');
-          this.store.mutate(s => {
-            const entry = s.terminals.find(t => t.id === record.id)!;
-            entry.remoteDefaultModel ??= entry.acpModel || DEFAULT_REMOTE_ACP_MODEL;
-            entry.acpModel = p.value;
-          });
-          return session.state;
-        }
         const codex = record.engine === 'codex';
         const offered = option?.choices.some(choice => choice.value === p.value);
         const launchEffort = codex && p.value !== 'default';
@@ -981,7 +1075,7 @@ export class TerminalManager extends EventEmitter {
           throw new Error('当前模型不支持此思考等级');
         const setting: Pick<TerminalRecord, 'acpModel' | 'acpModelExplicit' | 'acpReasoningEffort' | 'acpReasoningEffortExplicit'> = kind === 'model'
           ? { acpModel: p.value, acpModelExplicit: true,
-            ...(!codex && { acpReasoningEffort: undefined, acpReasoningEffortExplicit: false }) }
+            ...(record.engine === 'claudeCode' && { acpReasoningEffort: undefined, acpReasoningEffortExplicit: false }) }
           : { acpReasoningEffort: p.value, acpReasoningEffortExplicit: true };
         const label = kind === 'model' ? '模型' : '思考等级';
         const canRelaunch = kind === 'model' ? record.engine !== 'antigravity' : codex && (launchEffort || p.value === 'default');
@@ -997,6 +1091,14 @@ export class TerminalManager extends EventEmitter {
           }
         }
         if (!applied && !canRelaunch) throw new Error('适配器未确认所选' + label + ' ' + p.value);
+        if (record.engine === 'antigravity') {
+          const model = session.state.options?.find(option => option.kind === 'model');
+          const effort = session.state.options?.find(option => option.kind === 'effort');
+          if (model?.value) setting.acpModel = model.value;
+          setting.acpReasoningEffort = effort?.value || undefined;
+          setting.acpReasoningEffortExplicit = kind === 'effort' || !!(effort?.value &&
+            record.acpReasoningEffortExplicit && effort.value === record.acpReasoningEffort);
+        }
         if (applied && kind === 'model' && codex && record.acpReasoningEffort && record.acpReasoningEffort !== 'default') {
           const effort = session.state.options?.find(o => o.kind === 'effort');
           if (effort?.value !== record.acpReasoningEffort) {
@@ -1015,8 +1117,13 @@ export class TerminalManager extends EventEmitter {
             throw new Error('切换' + label + ' ' + p.value + '失败：' + [...new Set([rejected, error].filter(Boolean).map(acpRequestError))].join('\n'));
           }
         }
-        this.store.mutate(s => Object.assign(s.terminals.find(t => t.id === record.id)!, setting));
-        return this.acp.get(record.id)!.state;
+        this.store.mutate(s => {
+          const entry = s.terminals.find(t => t.id === record.id)!;
+          if (entry.remoteEndpoint) entry.remoteDefaultModel ??= entry.acpModel || DEFAULT_REMOTE_ACP_MODEL;
+          Object.assign(entry, setting);
+        });
+        const confirmed = this.acp.get(record.id)!.state;
+        return p.optionsOnly ? { options: confirmed.options } : confirmed;
       }
       case 'terminal.session.order': {
         const p = z.object({ id: ID, position: z.enum(['first', 'last', 'pin']) }).parse(raw);
@@ -1234,7 +1341,7 @@ export class TerminalManager extends EventEmitter {
         if (this.starting.has(record.id)) throw new Error('终端正在启动，请稍后重试');
         if (record.mode === 'acp') {
           if (!record.target && !record.remoteEndpoint) await this.requireAcp(record.engine);
-          await this.closeAcp(record.id);
+          await this.closeAcp(record.id, record.target?.kind === 'ssh');
           return (await this.connectAcp(record)).state;
         }
         const process = this.live.get(record.id);
@@ -1421,6 +1528,7 @@ export class TerminalManager extends EventEmitter {
         if (this.transitions.has(p.id)) throw new Error('会话正在切换');
         if (/[\r\n]/.test(p.data)) live.submitted = true;
         live.pty.write(p.data);
+        if (p.data) this.sshActivity(p.id);
         return true;
       }
       case 'terminal.resize': {

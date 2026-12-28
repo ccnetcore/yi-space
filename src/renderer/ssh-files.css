@@ -144,3 +144,214 @@
   line-height: 1.55;
   font-size: 0.85rem;
 }
+
+.ssh-props-modal {
+  width: min(500px, calc(100vw - 32px));
+}
+
+.ssh-props {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ssh-props-hero {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--subtle);
+  border: 1px solid var(--line);
+}
+
+.ssh-props-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  flex: none;
+}
+
+.ssh-props-title {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ssh-props-title strong {
+  font-size: 0.92rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ssh-props-badge {
+  align-self: flex-start;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+
+.ssh-props-grid {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 78px 1fr;
+  gap: 9px 12px;
+  align-items: baseline;
+  font-size: 0.82rem;
+}
+
+.ssh-props-grid dt {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.ssh-props-grid dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ssh-props-grid code {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+  font-size: 0.79rem;
+}
+
+.ssh-props-path-row,
+.ssh-props-perm-row,
+.ssh-props-usage-action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ssh-props-path-row {
+  flex-wrap: nowrap;
+  justify-content: space-between;
+}
+
+.ssh-props-path-row code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ssh-props-path-row .icon-button {
+  flex: none;
+  padding: 4px;
+}
+
+.ssh-props-usage {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ssh-props-usage small {
+  color: var(--muted);
+  font-size: 0.74rem;
+}
+
+.ssh-props-octal {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+  font-size: 0.76rem;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--subtle);
+  color: var(--muted);
+}
+
+.ssh-props-inline-btn {
+  padding: 3px 8px;
+  font-size: 0.74rem;
+  gap: 4px;
+  background: var(--subtle);
+  border: 1px solid var(--line);
+}
+
+.ssh-props-chmod {
+  grid-column: 1 / -1;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--subtle);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ssh-props-chmod-matrix {
+  display: grid;
+  grid-template-columns: 72px repeat(3, 1fr);
+  gap: 6px;
+  align-items: center;
+  font-size: 0.76rem;
+}
+
+.ssh-props-chmod-head {
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+.ssh-props-chmod-row {
+  display: contents;
+}
+
+.ssh-props-chmod-group {
+  color: var(--muted);
+}
+
+.ssh-props-chmod-cell {
+  display: flex;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ssh-props-chmod-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.ssh-props-chmod-bar label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.ssh-props-chmod-bar input {
+  width: 68px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+  text-align: center;
+}
+
+.ssh-props-chmod-bar button {
+  padding: 5px 12px;
+  font-size: 0.76rem;
+}
+
+.ssh-props-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 0.78rem;
+}

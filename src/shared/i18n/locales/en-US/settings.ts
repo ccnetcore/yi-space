@@ -80,8 +80,16 @@ export const enUSSettings: Record<keyof typeof zhCNSettings, string> = {
   'settings.learning.prizeModalLine1':
     'You have conquered all {count} exploration challenges from Novice to Master!',
   'settings.learning.prizeModalLine2':
-    'Your exclusive Mystery Prize is being secretly prepared by Orange Bro for an upcoming release. Your completion record is permanently saved locally.',
+    'Your coupon code is saved locally and will not change once generated. You can return here to view it anytime.',
   'settings.learning.prizeModalButton': 'Awesome, Keep Creating',
+  'settings.learning.couponBadge': 'Completion Reward',
+  'settings.learning.couponTitle': 'YiSpace Pro Plan ¥20 Coupon',
+  'settings.learning.couponCodeLabel': 'Coupon Code (16 chars)',
+  'settings.learning.couponCopy': 'Copy Code',
+  'settings.learning.couponCopied': 'Copied',
+  'settings.learning.couponValidity': 'Valid for {days} days · Expires {expiresAt}',
+  'settings.learning.couponExpired': 'Expired',
+  'settings.learning.couponUsageNote': 'Present this code when purchasing YiSpace Pro to get ¥20 off.',
   'settings.learning.celebrationProgress': 'Overall Progress: {done} / {total}',
   'settings.learning.viewChecklist': 'Open Learning Quest →',
 };

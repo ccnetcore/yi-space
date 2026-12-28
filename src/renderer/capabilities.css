@@ -513,6 +513,10 @@
 .cap-picker [role='option']:enabled:hover {
   background: var(--subtle);
 }
+.cap-picker [role='option'] .cap-picked {
+  flex: none;
+  color: var(--accent);
+}
 .cap-picker > small {
   padding: 3px 6px;
   font-size: 0.71rem;

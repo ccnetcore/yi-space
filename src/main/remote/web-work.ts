@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { acpModelChoiceGroups } from '../../shared/model-catalog';
 import type { Provider } from '../../shared/types';
 import { engineIds, workEngines } from '../../shared/work-engines';
-import type { AcpSnapshot, TerminalEvent, TerminalRecord, WorkMode } from '../../shared/workbench';
+import type { AcpConfigUpdate, AcpSnapshot, TerminalEvent, TerminalRecord, WorkMode } from '../../shared/workbench';
 import type { Service } from '../service';
 import { importWebFiles, submitOnce, webFiles } from './web-chat';
 import { webSessions } from './web-workspace';
@@ -70,7 +70,7 @@ const action = z.discriminatedUnion('op', [
 
 function acpModelGroups(
   record: TerminalRecord,
-  view: AcpSnapshot | undefined,
+  view: AcpConfigUpdate | undefined,
   provider: Provider | undefined,
 ) {
   const modelOption = view?.options?.find((option) => option.kind === 'model');
@@ -91,6 +91,12 @@ function acpModelGroups(
       ...(multiplier !== undefined ? { multiplier } : {}),
       ...(alsoListedIn?.length ? { alsoListedIn } : {}),
     })),
+  }));
+}
+
+function publicOptions(options: AcpSnapshot['options']) {
+  return options?.map(({ id, kind, value, choices }) => ({
+    id, kind, value, choices: choices.map(({ value, name }) => ({ value, name })),
   }));
 }
 
@@ -157,12 +163,7 @@ function snapshot(
     turnDurationMs,
     usage: usage && { used: usage.used, size: usage.size },
     queued: view.queued.map(({ id, text }) => ({ id, text: text.slice(0, 2000) })),
-    options: view.options?.map(({ id, kind, value, choices }) => ({
-      id,
-      kind,
-      value,
-      choices: choices.map(({ value, name }) => ({ value, name })),
-    })),
+    options: publicOptions(view.options),
     ...(modelGroups ? { modelGroups } : {}),
     approvals: view.approvals?.map(({ id, title, detail, options }) => ({
       id,
@@ -194,7 +195,7 @@ type Subscription = { id: string; watch: string; mode: WorkMode };
 
 export class WebWork {
   private readonly subscriptions = new Map<string, Subscription>();
-  private readonly updates = new Set<string>();
+  private readonly updates = new Map<string, AcpSnapshot['options']>();
   private timer?: NodeJS.Timeout;
 
   constructor(
@@ -246,16 +247,25 @@ export class WebWork {
     }
   };
 
-  private readonly update = (id: string) => {
+  private configuration(id: string, options: AcpSnapshot['options']) {
+    const { terminals, provider } = this.service.store.state;
+    const record = terminals.find(item => item.id === id);
+    return { options: publicOptions(options),
+      ...(record && provider && { modelGroups: acpModelGroups(record, { options }, provider) }) };
+  }
+
+  private readonly update = (id: string, config?: AcpConfigUpdate) => {
     if (!this.enabled || ![...this.subscriptions.values()].some((sub) => sub.id === id && sub.mode === 'acp'))
       return;
-    this.updates.add(id);
+    if (!this.updates.has(id) || this.updates.get(id)) this.updates.set(id, config?.options);
     if (this.timer) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
       for (const [peer, sub] of this.subscriptions) {
-        if (sub.mode === 'acp' && this.updates.has(sub.id))
-          this.emit(peer, { type: 'update', watch: sub.watch });
+        if (sub.mode === 'acp' && this.updates.has(sub.id)) {
+          const options = this.updates.get(sub.id);
+          this.emit(peer, { type: 'update', watch: sub.watch, ...(options && this.configuration(sub.id, options)) });
+        }
       }
       this.updates.clear();
     }, 120);
@@ -454,8 +464,12 @@ export class WebWork {
             );
           if (!option || (!allowedInOption && !allowedInCatalog))
             throw new Error('此配置选项不可用');
-          await invoke('terminal.acp.configure', { id, configId: request.configId, value: request.value });
-          break;
+          const confirmed = await invoke('terminal.acp.configure', {
+            id, configId: request.configId, value: request.value, optionsOnly: true,
+          }) as Pick<AcpSnapshot, 'options'>;
+          check();
+          this.update(id, confirmed);
+          return this.configuration(id, confirmed?.options);
         }
         case 'sendQueuedNow':
           await invoke('terminal.acp.sendQueuedNow', { id, promptId: request.promptId });

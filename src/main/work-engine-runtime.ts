@@ -3,6 +3,7 @@ import { terminalLaunchArguments } from '../shared/terminal-command';
 import { fullAccessModes, type WorkEngine } from '../shared/work-engines';
 import type { TerminalRecord } from '../shared/workbench';
 import { AntigravityTerminalSession } from './antigravity-terminal-session';
+import { agyVariant } from './agy-options';
 import { ClaudeTerminalSession } from './claude-terminal-session';
 import { TerminalSession, type TerminalActivity } from './terminal-session';
 import { codexHomeFromEnvironment } from './terminal-config';
@@ -45,8 +46,11 @@ export const workRuntimes: Record<WorkEngine, EngineRuntime> = {
       const session = new AntigravityTerminalSession(stateDir);
       const displayArgs = record.sessionId ? ['--conversation', record.sessionId] : [];
       displayArgs.push('--dangerously-skip-permissions');
-      if (record.acpModel && record.acpModel !== 'default') displayArgs.push('--model', record.acpModel);
-      if (record.acpReasoningEffort && record.acpReasoningEffort !== 'default') displayArgs.push('--effort', record.acpReasoningEffort);
+      const effort = record.acpReasoningEffort !== 'default' ? record.acpReasoningEffort : undefined;
+      const model = record.acpModel !== 'default' ? record.acpModel : undefined;
+      const variant = model ? agyVariant(model) : undefined;
+      if (model) displayArgs.push('--model', variant?.separator === '-' && effort && variant.level !== effort ? variant.family : model);
+      if (effort && variant?.separator !== ':') displayArgs.push('--effort', effort);
       return { session, displayArgs, args: [...displayArgs, '--log-file', session.log] };
     },
     acpEnvironment(_record, env) { return env; },

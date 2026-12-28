@@ -77,8 +77,16 @@ export const zhTWSettings: Record<keyof typeof zhCNSettings, string> = {
   'settings.learning.inProgressRatio': '進行中 {done}/{total}',
   'settings.learning.prizeModalLine1': '從新手、高手到大神的全部 {count} 項探索任務已被你悉數攻克！',
   'settings.learning.prizeModalLine2':
-    '專屬「神秘大獎」正由橙子老哥秘密籌備中，敬請期待後續版本正式揭曉！你的滿級通關紀錄已永久儲存在本機檔案中。',
+    '專屬優惠碼已儲存在本機檔案中，產生後不會再變化，隨時可回來查看。',
   'settings.learning.prizeModalButton': '太棒了，繼續創造',
+  'settings.learning.couponBadge': '通關專屬獎勵',
+  'settings.learning.couponTitle': 'YiSpace Pro 方案 20 元優惠券',
+  'settings.learning.couponCodeLabel': '專屬優惠碼（16 位）',
+  'settings.learning.couponCopy': '複製優惠碼',
+  'settings.learning.couponCopied': '已複製',
+  'settings.learning.couponValidity': '有效期 {days} 天 · 有效期至 {expiresAt}',
+  'settings.learning.couponExpired': '已過期',
+  'settings.learning.couponUsageNote': '憑編號購買 YiSpace Pro 方案即可生效折抵 20 元',
   'settings.learning.celebrationProgress': '目前總進度：{done} / {total}',
   'settings.learning.viewChecklist': '檢視學習清單 →',
 };

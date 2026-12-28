@@ -1,6 +1,7 @@
 import { acpErrorFields, type AcpLog } from './acp-diagnostics';
 import type { ContentBlock, PromptResponse, SessionUpdate } from '@agentclientprotocol/sdk';
 import { z } from 'zod';
+import { acpControls, agyOptions } from './agy-options';
 import { clientRequestHeaders } from '../shared/client-identity';
 import type { RemotePermission } from '../shared/workbench';
 import { executeLocalTool, toolsForPermission } from './remote-work-tools.mjs';
@@ -12,7 +13,21 @@ const toolCall = z.object({
   arguments: z.record(z.string(), z.unknown()),
 });
 const model = z.object({ id: z.string(), name: z.string().optional() });
-const modelState = z.object({ models: z.array(model).default([]), currentModelId: z.string().nullish() });
+const choice = z.object({ value: z.string(), name: z.string() });
+const configOption = z.object({
+  id: z.string(), category: z.string().nullish(), type: z.literal('select'), currentValue: z.string(),
+  options: z.array(z.union([choice, z.object({ options: z.array(choice) })])),
+});
+const modelState = z.object({
+  models: z.array(model).default([]), currentModelId: z.string().nullish(),
+  configOptions: z.array(configOption).nullish(),
+});
+export function remoteOptions(info: z.infer<typeof modelState>) {
+  return agyOptions(acpControls(info.configOptions ?? []), {
+    id: 'model', kind: 'model', value: info.currentModelId ?? '',
+    choices: info.models.map(item => ({ value: item.id, name: item.name ?? item.id })),
+  });
+}
 const sessionInfo = modelState.extend({
   sessionId: z.string().uuid(),
   historyStorage: z.literal('client'),
@@ -110,6 +125,7 @@ export class RemoteWorkAcp {
     private currentModelId: string,
     private permission: () => RemotePermission,
     private log?: AcpLog,
+    private currentEffort?: string,
   ) {}
   get modelId() {
     return this.currentModelId;
@@ -153,33 +169,43 @@ export class RemoteWorkAcp {
     const data = await res.json();
     if (data.historyStorage !== 'client') throw new Error('请将远程 ACP 服务端更新到支持本地聊天记录的版本。');
     const info = sessionInfo.parse(data);
-    const modelId = this.currentModelId;
-    if ((info.currentModelId || info.models.length) && info.currentModelId !== modelId) {
-      // Some self-hosted servers apply the model only through /model after creation.
-      try {
+    const catalog = remoteOptions(info);
+    const modelId = catalog.resolveModel(this.currentModelId, this.currentEffort);
+    try {
+      if ((info.currentModelId || info.models.length) && info.currentModelId !== modelId) {
         const applied = await this.request('/' + info.sessionId + '/model', { modelId });
         const state = modelState.parse(await applied.json());
         if (state.currentModelId !== modelId) throw new Error('远程 ACP 未恢复此前使用的模型 ' + modelId);
         Object.assign(info, state);
-      } catch (error) {
-        await this.request('/' + info.sessionId, undefined, AbortSignal.timeout(3000), 'DELETE')
-          .then(r => r.body?.cancel()).catch(() => {});
-        throw error;
       }
+      const effort = remoteOptions(info).nativeEffort;
+      if (effort && this.currentEffort && effort.value !== this.currentEffort &&
+          effort.choices.some(choice => choice.value === this.currentEffort)) {
+        const applied = await this.request('/' + info.sessionId + '/config', { configId: effort.id, value: this.currentEffort });
+        Object.assign(info, modelState.parse(await applied.json()));
+        if (remoteOptions(info).nativeEffort?.value !== this.currentEffort) throw new Error('远程 ACP 未恢复思考等级');
+      }
+    } catch (error) {
+      await this.request('/' + info.sessionId, undefined, AbortSignal.timeout(3000), 'DELETE')
+        .then(r => r.body?.cancel()).catch(() => {});
+      throw error;
     }
     this.sessionPermission = permission;
     this.id = info.sessionId;
     this.log?.('remote_opened', { sessionId: this.id }, 'info');
     this.currentModelId = info.currentModelId ?? modelId;
+    this.currentEffort = remoteOptions(info).nativeEffort?.value;
     this.needsContext = true;
     return info;
   }
-  async configure(modelId: string) {
+  async configure(value: string, effortId?: string) {
+    const body = effortId ? { configId: effortId, value } : { modelId: value };
     const state = modelState.parse(
-      await (await this.sessionRequest('model', { modelId }, AbortSignal.timeout(45000))).json(),
+      await (await this.sessionRequest(effortId ? 'config' : 'model', body, AbortSignal.timeout(45000))).json(),
     );
-    if (state.currentModelId !== modelId) throw new Error('远程 ACP 未切换至所选模型 ' + modelId);
-    this.currentModelId = modelId;
+    if (!effortId && state.currentModelId !== value) throw new Error('远程 ACP 未切换至所选模型 ' + value);
+    this.currentModelId = state.currentModelId ?? this.currentModelId;
+    this.currentEffort = remoteOptions(state).nativeEffort?.value;
     return state;
   }
   private async sessionRequest(action: string, body: object, signal: AbortSignal, context?: () => {role:string;text:string}[]) {

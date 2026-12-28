@@ -192,11 +192,23 @@ test('hides legacy custom skills, aligns search inputs and keeps dollar selectio
     expect(await logos.evaluateAll(images => images.every(image => (image as HTMLImageElement).naturalWidth > 0))).toBe(true);
     await page.keyboard.press('Escape');
     const input = page.getByLabel('消息输入', { exact: true });
+    await input.click();
+    await page.keyboard.type('$');
+    await expect(page.locator('.cap-picker')).toBeVisible();
+    await input.press('Escape');
+    await expect(page.locator('.cap-picker')).toHaveCount(0);
+    await page.keyboard.type('abc');
+    await expect(page.locator('.cap-picker')).toHaveCount(0);
+    await input.fill('1');
+    await input.press('End');
+    await page.keyboard.type('$');
+    await expect(page.locator('.cap-picker')).toBeVisible();
     await input.fill('$导入的技能');
     await expect(page.getByRole('option', { name: /导入的技能/ })).toBeVisible();
     await input.press('Enter');
     await expect(page.locator('.cap-chips')).toContainText('导入的技能');
-    await expect(input).toHaveValue('');
+    await expect(input).toHaveValue('$导入的技能 ');
+    await expect(page.locator('.chat-mention-backdrop mark.is-capability')).toHaveText('$导入的技能');
     const send = async (text: string) => {
       await input.fill(text);
       await input.press('Enter');
@@ -225,6 +237,7 @@ test('hides legacy custom skills, aligns search inputs and keeps dollar selectio
     await page.getByRole('option', { name: /导入的技能/ }).click();
     await expect(page.locator('.cap-chips')).toContainText('导入的技能');
     await setProvider('fixture-second');
+    await input.fill('');
     await expect(page.locator('.cap-chips')).toHaveCount(0);
     await input.fill('$导入的技能');
     await page.getByRole('option', { name: /导入的技能/ }).click();

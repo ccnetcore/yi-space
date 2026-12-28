@@ -247,6 +247,30 @@
   border-top: 1px solid var(--set-divider);
 }
 
+.ssh-idle,
+.ssh-idle-options {
+  flex-wrap: wrap;
+}
+
+.ssh-idle {
+  justify-content: space-between;
+}
+
+.ssh-idle-options,
+.ssh-idle-options label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+
+.ssh-idle-options :is(select, input, button) {
+  height: 34px;
+  margin: 0;
+}
+
 .ssh-avatar {
   display: inline-grid;
   place-items: center;

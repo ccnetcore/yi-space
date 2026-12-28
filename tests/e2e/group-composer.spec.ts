@@ -18,6 +18,7 @@ test('group mentions apply to one message while a selected skill stays until rem
   const store = new Store(root);
   store.mutate((state) => {
     state.settings.onboarded = true;
+    state.settings.learning = { accepted: true };
     const members = ['规划', '设计'];
     for (const name of members) {
       state.agents.push({
@@ -104,15 +105,18 @@ test('group mentions apply to one message while a selected skill stays until rem
     await input.press('Control+Home');
     await page.keyboard.insertText('$group-review');
     await page.getByRole('option', { name: /group-review/ }).click();
-    await expect(input).toHaveValue(body);
+    const expectedText = '$group-review ' + body;
+    await expect(input).toHaveValue(expectedText);
+    await expect(page.locator('.chat-mention-backdrop mark.is-capability')).toHaveText('$group-review');
     await expect(selection).toBeVisible();
     const first = await send();
-    expect(first.text).toBe(body);
+    expect(first.text).toBe(expectedText);
     expect(first.mentions).toEqual(['规划', '设计']);
     expect(first.inlineMentions?.map(({ id, start }) => [id, start])).toEqual([
-      ['规划', 0],
-      ['设计', body.indexOf('@设计')],
+      ['规划', expectedText.indexOf('@规划')],
+      ['设计', expectedText.indexOf('@设计')],
     ]);
+    expect(first.inlineCapabilities?.map(({ label, start }) => [label, start])).toEqual([['$group-review', 0]]);
     expect(first.capabilityNames).toEqual(['group-review']);
     await expect(selection).toBeVisible();
     await input.fill('补充背景');

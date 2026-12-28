@@ -18,7 +18,7 @@ const bridge: Bridge = {
     return () => ipcRenderer.removeListener('yispace:window-active', listener);
   },
   onWorkUpdate(callback) {
-    const listener = (_event: unknown, id: string) => callback(id);
+    const listener = (_event: unknown, id: string, config?: Parameters<typeof callback>[1]) => callback(id, config);
     ipcRenderer.on('yispace:work', listener);
     return () => ipcRenderer.removeListener('yispace:work', listener);
   },
@@ -27,6 +27,12 @@ const bridge: Bridge = {
       callback(data);
     ipcRenderer.on('yispace:terminal', listener);
     return () => ipcRenderer.removeListener('yispace:terminal', listener);
+  },
+  onSshMonitor(callback) {
+    const listener = (_event: unknown, data: Parameters<Parameters<Bridge['onSshMonitor']>[0]>[0]) =>
+      callback(data);
+    ipcRenderer.on('yispace:ssh-monitor', listener);
+    return () => ipcRenderer.removeListener('yispace:ssh-monitor', listener);
   },
   onHostStatus(callback) {
     const listener = (_event: unknown, context: Parameters<Parameters<Bridge['onHostStatus']>[0]>[0]) => callback(context);

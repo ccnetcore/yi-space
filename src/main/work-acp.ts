@@ -25,7 +25,9 @@ import {
   type McpServer,
 } from '@agentclientprotocol/sdk';
 import { LocalTools, powershellPath, psQuote, runFile } from './local-tools';
-import { RemoteWorkAcp } from './remote-work-acp';
+import { RemoteWorkAcp, remoteOptions } from './remote-work-acp';
+import { acpControls, agyOptions } from './agy-options';
+import type { InlineCapability } from '../shared/capabilities';
 import type { Capabilities } from './capabilities';
 import { readTokenUsage, type ReportableTokenUsage } from './yxai-usage-report';
 import type { TurnTools } from './capability-tools';
@@ -176,12 +178,13 @@ export class WorkAcp {
     return this.state.lastTurnStatus ?? 'idle';
   }
   turnTools?: TurnTools;
-  private pending: { id: string; onReply?: (text: string) => void; text: string; imageNames: string[]; prompt: ContentBlock[]; prepare?: PrepareCapabilities }[] = [];
+  private pending: { id: string; onReply?: (text: string) => void; text: string; imageNames: string[]; prompt: ContentBlock[]; prepare?: PrepareCapabilities; capabilityNames?: string[]; inlineCapabilities?: InlineCapability[] }[] = [];
   private sequence = 0;
   private connection!: ClientConnection;
   private child!: ChildProcessWithoutNullStreams;
   private exited!: Promise<void>;
   private timer?: NodeJS.Timeout;
+  private optionsOnly = false;
   private interrupting = false;
   private yieldingForTasks = false;
   waitingInputId?: string;
@@ -197,6 +200,8 @@ export class WorkAcp {
   readonly questions = new AcpQuestions(this.state, () => this.notify());
   private modeConfigId?: string;
   private legacyModel?: AcpOption;
+  private controls: AcpOption[] = [];
+  private agy?: ReturnType<typeof agyOptions>;
   private nativeMode?: string;
   private readonly agyBypass: boolean;
 
@@ -204,7 +209,7 @@ export class WorkAcp {
     private record: TerminalRecord,
     env: ToolEnvironment | undefined,
     environment: NodeJS.ProcessEnv,
-    private changed: () => void,
+    private changed: (optionsOnly?: boolean) => void,
     private remote?: RemoteWorkAcp,
     private history?: RemoteAcpHistory,
     private log?: AcpLog,
@@ -242,7 +247,7 @@ export class WorkAcp {
         ...acpErrorFields(stderrTail) }, this.closing ? 'info' : 'error');
       if (!this.closing) {
         exitDetail = signal ? '信号 ' + signal : '退出码 ' + (code ?? '未知');
-        this.state.error = (ssh ? 'SSH 连接' : '本地 ACP 适配器进程') + '已退出（' + exitDetail + '），请重新连接。';
+        this.state.error = ssh ? `SSH 连接已退出（${exitDetail}）。` : `本地 ACP 适配器进程已退出（${exitDetail}），请重新连接。`;
         this.notify();
       }
       resolve();
@@ -285,15 +290,24 @@ export class WorkAcp {
       this.questions.cancel();
       if (!this.closing) this.log?.('transport_closed', { pid: this.child.pid, sessionId: this.session,
         connected: this.state.connected, working: this.state.working, queued: this.pending.length });
-      if (this.state.connected && !this.closing && !exitDetail) this.state.error = 'ACP 连接已关闭，请重新连接。';
+      if (this.state.connected && !this.closing && !exitDetail)
+        this.state.error = ssh ? 'SSH 连接已断开。' : 'ACP 连接已关闭，请重新连接。';
       this.state.connected = false;
       this.state.sendingNowId = undefined;
       this.state.queuePaused = this.pending.length > 0;
+      if (ssh && !this.closing) {
+        this.changed();
+        void this.close().catch(error => this.log?.('close_failed', acpErrorFields(error)));
+        return;
+      }
       this.notify();
     });
   }
   get sessionId() {
     return this.session;
+  }
+  get busy() {
+    return !this.closing || this.state.connected || this.state.working || this.state.queued.length > 0;
   }
   get endpoint() {
     return this.record.remoteEndpoint;
@@ -304,7 +318,8 @@ export class WorkAcp {
       const info = await this.remote.open();
       this.session ??= randomUUID();
       this.supportsImages = info.images;
-      this.setRemoteModel(info);
+      this.agy = remoteOptions(info);
+      this.state.options = this.agy.options;
       this.replaying = false;
       this.state.connected = true;
       this.notify();
@@ -341,8 +356,15 @@ export class WorkAcp {
           result = await agent.request('session/load', { ...params, sessionId }, options);
           break;
         } catch (error) {
-          if (this.record.engine !== 'codex' || this.closing || Date.now() >= retryUntil ||
-              !acpRequestError(error).includes(`thread ${sessionId} already has an active writer`)) throw error;
+          if (this.record.engine !== 'codex' || this.closing) throw error;
+          const detail = acpRequestError(error);
+          if (!detail.includes(`thread ${sessionId} already has an active writer`) &&
+              !(this.ssh && /already has an active writer|session (?:is )?already (?:open|loaded)\b/i.test(detail))) throw error;
+          if (this.ssh && attempt === 1) this.log?.('writer_busy', { sessionId }, 'info');
+          if (Date.now() >= retryUntil) {
+            if (!this.ssh) throw error;
+            throw new Error('远端 Codex 会话仍被占用，请确认其他终端已退出该会话后重试');
+          }
           await wait(Math.min(attempt * 400, 2000), undefined, { signal: options.cancellationSignal });
         }
       }
@@ -410,18 +432,13 @@ export class WorkAcp {
   }
 
   private setSessionOptions(result: { configOptions?: SessionConfigOption[] | null; models?: unknown }) {
-    const previousLegacy = this.legacyModel;
     const legacy = legacyModels.safeParse(result.models).data;
     if (legacy) {
       this.legacyModel = { id: 'model', kind: 'model', value: legacy.currentModelId,
         choices: legacy.availableModels.map(({ modelId, name }) => ({ value: modelId, name })) };
     }
     if (result.configOptions) this.setOptions(result.configOptions);
-    else if (legacy && this.legacyModel) {
-      const current = this.state.options?.find(option => option.kind === 'model');
-      if (!current || current === previousLegacy)
-        this.state.options = [this.legacyModel, ...(this.state.options ?? []).filter(option => option.kind !== 'model')];
-    }
+    else if (legacy) this.refreshOptions();
   }
 
   private setOptions(options?: SessionConfigOption[] | null) {
@@ -432,66 +449,67 @@ export class WorkAcp {
       this.setPermissionCatalog(mode.currentValue, mode.options.flatMap(item => 'group' in item ? item.options : [item])
         .map(({ value, name, description }) => ({ value, name, description })));
     }
-    const controls = options.flatMap<NonNullable<AcpSnapshot['options']>[number]>((option) => {
-      if (option.type !== 'select') return [];
-      const model = option.category === 'model' || option.id === 'model';
-      if (!model && option.category !== 'thought_level' && option.id !== 'reasoning_effort' && option.id !== 'thought_level') return [];
-      return [
-        {
-          id: option.id,
-          kind: model ? 'model' : 'effort',
-          value: option.currentValue,
-          choices: option.options
-            .flatMap((item) => ('group' in item ? item.options : [item]))
-            .map(({ name, value }) => ({ name, value })),
-        },
-      ];
-    });
-    const nextOptions = (['model', 'effort'] as const).flatMap((kind) => {
-      const choices = controls.filter((option) => option.kind === kind);
-      return (
-        choices.find((option) => option.id === (kind === 'model' ? 'model' : 'reasoning_effort')) ??
-        choices[0] ??
-        (kind === 'model' ? this.legacyModel : undefined) ??
-        []
-      );
-    });
-    if (this.legacyModel && !nextOptions.some(option => option.kind === 'model')) nextOptions.unshift(this.legacyModel);
-    this.state.options = nextOptions;
+    this.controls = acpControls(options.filter(option => option.type === 'select'));
+    this.refreshOptions();
   }
-  private setRemoteModel(info: {currentModelId?:string|null; models:{id:string;name?:string}[]}) {
-    this.state.options = info.models.length ? [{id:'model', kind:'model',value:info.currentModelId ?? '',
-      choices:info.models.map(m=>({value:m.id,name:m.name ?? m.id}))}] : [];
+  private refreshOptions() {
+    if (this.record.engine === 'antigravity') {
+      this.agy = agyOptions(this.controls, this.legacyModel);
+      this.state.options = this.agy.options;
+    } else {
+      this.state.options = this.legacyModel && !this.controls.some(option => option.kind === 'model')
+        ? [this.legacyModel, ...this.controls] : this.controls;
+    }
   }
   async tryConfigure(configId: string, value: string) {
     if (!this.session || !this.state.connected || this.state.working || this.closing)
       throw new Error('当前无法更改此会话选项');
-    if (this.remote) {
-      if (configId !== 'model') return false;
-      const info = await this.remote.configure(value);
-      this.setRemoteModel(info);
-      this.notify();
-      return info.currentModelId === value;
+    const agy = this.agy;
+    if (!agy) {
+      await this.writeOption(configId, value);
+      return this.state.options?.find(option => option.id === configId)?.value === value;
     }
-    const options = { cancellationSignal: AbortSignal.timeout(45000), stopWaitingOnCancel: true };
-    const model = this.state.options?.find(option => option.kind === 'model');
-    if (configId === 'model' && model && model === this.legacyModel) {
-      const result = await this.connection.agent.request<{ models?: unknown } | null>('session/set_model', {
-        sessionId: this.session,
-        modelId: value,
-      }, options);
-      if (result?.models) this.setSessionOptions(result);
-      else model.value = value;
-    } else {
-      const result = await this.connection.agent.request('session/set_config_option', {
-        sessionId: this.session,
-        configId,
-        value,
-      }, options);
-      if (result) this.setSessionOptions(result);
+    const effort = agy.options.find(option => option.kind === 'effort');
+    const modelId = agy.model?.id ?? 'model';
+    if (configId === effort?.id) {
+      if (!effort.choices.some(choice => choice.value === value)) return false;
+      if (agy.nativeEffort) await this.writeOption(configId, value, true);
+      else await this.writeOption(modelId, agy.resolveModel(agy.current, value));
+      return this.agy?.options.some(option => option.kind === 'effort' && option.value === value) ?? false;
     }
-    this.notify();
-    return this.state.options?.find((option) => option.id === configId)?.value === value;
+    if (configId !== modelId) return false;
+    const target = agy.resolveModel(value, effort?.value);
+    await this.writeOption(modelId, target);
+    if (this.agy?.current !== agy.familyOf(target)) return false;
+    const next = this.agy.nativeEffort;
+    if (effort?.value && next && next.value !== effort.value && next.choices.some(choice => choice.value === effort.value)) {
+      await this.writeOption(next.id, effort.value, true);
+      return this.agy.nativeEffort?.value === effort.value;
+    }
+    return true;
+  }
+  private async writeOption(configId: string, value: string, nativeEffort = false) {
+    try {
+      if (this.remote) {
+        this.agy = remoteOptions(await this.remote.configure(value, nativeEffort ? configId : undefined));
+        this.state.options = this.agy.options;
+        return;
+      }
+      const options = { cancellationSignal: AbortSignal.timeout(45000), stopWaitingOnCancel: true };
+      const sessionId = this.session!;
+      if (configId === 'model' && this.legacyModel && !this.controls.some(option => option.kind === 'model')) {
+        const result = await this.connection.agent.request<{ models?: unknown; configOptions?: SessionConfigOption[] } | null>(
+          'session/set_model', { sessionId, modelId: value }, options);
+        if (!result?.models) this.legacyModel.value = value;
+        if (result?.models || result?.configOptions) this.setSessionOptions(result);
+        else this.refreshOptions();
+      } else {
+        const result = await this.connection.agent.request('session/set_config_option', { sessionId, configId, value }, options);
+        if (result) this.setSessionOptions(result);
+      }
+    } finally {
+      this.notify(true);
+    }
   }
   private reportUsage(usage: ReportableTokenUsage) {
     const model =
@@ -504,10 +522,11 @@ export class WorkAcp {
       : model;
     this.onUsage?.(reportModel, usage);
   }
-  private notify() {
+  private notify(optionsOnly = false) {
+    this.optionsOnly = optionsOnly && (!this.timer || this.optionsOnly);
     this.timer ??= setTimeout(() => {
       this.timer = undefined;
-      this.changed();
+      this.changed(this.optionsOnly);
     }, 45);
   }
   private update(update: SessionUpdate) {
@@ -664,7 +683,7 @@ export class WorkAcp {
       default:
         return;
     }
-    this.notify();
+    this.notify(update.sessionUpdate === 'config_option_update');
   }
   private rememberImage(src: string, name = '图片'): AcpImage {
     const id = randomUUID();
@@ -675,7 +694,7 @@ export class WorkAcp {
   image(id: string) {
     return this.history?.image(id) ?? this.images.get(id);
   }
-  async send(text: string, attachments: Attachment[] = [], onReply?: (text: string) => void, inputId: string = randomUUID(),prepare?:PrepareCapabilities,names?:string[]) {
+  async send(text: string, attachments: Attachment[] = [], onReply?: (text: string) => void, inputId: string = randomUUID(), prepare?: PrepareCapabilities, names?: string[], inlineCapabilities?: InlineCapability[]) {
     const prompt: ContentBlock[] = text ? [{ type: 'text', text }] : [];
     const images: string[] = [];
     for (const file of attachmentInput(attachments, images)) {
@@ -689,8 +708,8 @@ export class WorkAcp {
     }
     if (!this.session || !this.state.connected || this.closing) throw new Error('请先连接 ACP');
     this.pending.push({
-      id: inputId, onReply,prepare,
-      text: [names?.map(name=>'$'+name).join(' '),text, ...attachments.filter((f) => f.kind !== 'image').map((f) => '📎 ' + f.name)].filter(Boolean).join('\n'),
+      id: inputId, onReply, prepare, capabilityNames: names, inlineCapabilities,
+      text: [text, ...attachments.filter((f) => f.kind !== 'image').map((f) => '📎 ' + f.name)].filter(Boolean).join('\n'),
       imageNames: images.map(path => attachments.find(f => f.path === path)?.name ?? '图片'),
       prompt,
     });
@@ -793,6 +812,8 @@ export class WorkAcp {
       kind: 'user',
       createdAt: Date.now(),
       text: next.text,
+      ...(next.capabilityNames?.length && { capabilityNames: next.capabilityNames }),
+      ...(next.inlineCapabilities?.length && { inlineCapabilities: next.inlineCapabilities }),
       images: next.prompt.filter((block) => block.type === 'image').map((block, index) =>
         this.rememberImage('data:' + block.mimeType + ';base64,' + block.data, next.imageNames[index]),
       ),
@@ -909,7 +930,10 @@ export class WorkAcp {
       return;
     }
     try {
-      await this.cancel();
+      await this.cancel().catch(error => {
+        if (!this.ssh) throw error;
+        this.log?.('cancel_failed', acpErrorFields(error));
+      });
       if (this.turn) await Promise.race([this.turn, new Promise((resolve) => setTimeout(resolve, 2500))]);
       if (this.session && this.state.connected)
         await this.connection.agent

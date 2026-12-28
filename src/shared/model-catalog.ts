@@ -84,7 +84,9 @@ export function acpModelChoiceGroups(
   const groups = [
     { label: discovered ? '供应商模型' : '意心Ai模型库', models: curated },
     { label: '自定义模型库', models: asModels(custom) },
-    { label: '本地工具模型库', models: protocol === 'AntigravityAcp' ? [] : reported.map(({ value, name }) => ({ id: value, name })) },
+    { label: protocol === 'AntigravityAcp' ? '远程工具模型库' : '本地工具模型库',
+      models: reported.filter(({ value }) => protocol !== 'AntigravityAcp' || !curated.some(item => item.id === value + '-acp'))
+        .map(({ value, name }) => ({ id: value, name })) },
   ];
   const seen = new Map<string, { model: ModelOption; label: string }>();
   return groups.map(({ label, models }) => ({

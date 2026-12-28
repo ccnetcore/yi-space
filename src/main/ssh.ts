@@ -6,6 +6,7 @@ import { homedir, userInfo } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import {
+  maxSshIdleMinutes,
   publicKeyOptions,
   sshAddress,
   sshAvatars,
@@ -235,6 +236,7 @@ export function sshHint(server: SshServer) {
 
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 export { quote as sshQuote };
+const keepAlive = ['-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3'];
 
 export function shellLaunch(store: Store, target: NonNullable<TerminalRecord['target']>) {
   if (target.kind === 'powershell') {
@@ -243,7 +245,7 @@ export function shellLaunch(store: Store, target: NonNullable<TerminalRecord['ta
     return { file, args: ['-NoLogo'], command: 'PowerShell' };
   }
   const server = findServer(store, target.serverId);
-  const args = ['-tt', ...sshArguments(asProfile(server))];
+  const args = ['-tt', ...keepAlive, ...sshArguments(asProfile(server))];
   if (server.directory) args.push('cd ' + quote(server.directory) + ' && exec "$SHELL" -l');
   return { file: sshFile(), args, command: 'SSH · ' + sshAddress(server) };
 }
@@ -285,11 +287,20 @@ export async function sshAcpLaunch(server: SshServer, record: TerminalRecord) {
   const cwd = await probe(data, adapter);
   const args = localAcpArgs(record.engine, record.acpPermission ?? 'default');
   const command = 'cd ' + quote(cwd) + ' && exec ' + [adapter, ...args].map(quote).join(' ');
-  return { file: sshFile(), args: ['-T', ...sshArguments(data), command], cwd };
+  return { file: sshFile(), args: ['-T', ...keepAlive, ...sshArguments(data), command], cwd };
 }
 
 export async function sshCall(store: Store, method: string, raw: unknown) {
   if (method === 'ssh.discover') return discoverSsh();
+  if (method === 'ssh.setIdleTimeout') {
+    const result = z.number().int().min(0).max(maxSshIdleMinutes).safeParse(raw);
+    if (!result.success)
+      throw new Error(`空闲时长必须是 1 至 ${maxSshIdleMinutes} 的整数，或选择永不自动断开`);
+    return store.mutate((state) => {
+      state.settings.sshIdleTimeoutMinutes = result.data;
+      return true;
+    });
+  }
   if (method === 'ssh.delete') {
     const server = findServer(store, z.string().uuid().parse(raw));
     return store.mutate((state) => {

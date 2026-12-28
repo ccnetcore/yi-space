@@ -1,5 +1,6 @@
 import { engineIds, fullAccessModes, workEngines, type WorkEngine } from '../shared/work-engines';
 import { trackLearning } from './learning-tracker';
+import { useAcpConfiguration } from './use-acp-configuration';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AtSign, Check, ChevronRight, Eye, Loader2, Paperclip, Play, Plus, ShieldAlert, ShieldCheck, Trash2, Zap } from 'lucide-react';
 import { acpInputText, chatDelegationTargets, type AcpAgent } from '../shared/acp-tasks';
@@ -62,7 +63,15 @@ import { ComposerModelBar, Picker } from './composer-controls';
 import { EngineMark } from './codex-mark';
 import { DraftFileCard } from './draft-file-card';
 import { Avatar, IconButton, Modal } from './ui';
-import { editDraftText, replaceDraftRange, resolveDraftAgent, splitDraftMentions, type DraftAgentMention } from './acp-draft-mentions';
+import {
+  detectMentionTrigger,
+  editDraftText,
+  insertedRange,
+  replaceDraftRange,
+  resolveDraftAgent,
+  splitDraftMentions,
+  type DraftAgentMention,
+} from './acp-draft-mentions';
 import { WorktreeDirectory, useWorktreePlan } from './worktree-directory';
 import './acp-tasks.css';
 
@@ -152,6 +161,7 @@ export function AcpComposer({
   state,
   draftEntry,
   report,
+  configured,
   sent,
 }: {
   pluginKey: string;
@@ -161,25 +171,45 @@ export function AcpComposer({
   state: Snapshot;
   draftEntry: ChatDraftEntry;
   report: (s: string) => void;
+  configured: (options: AcpSnapshot['options']) => void;
   sent: () => void;
 }) {
   const { id } = record;
   const { provider } = state;
   const { draft, sending } = useSyncExternalStore(draftEntry.subscribe, draftEntry.read);
   const [importing, setImporting] = useState(false);
-  const [configuring, setConfiguring] = useState(false);
+  const [changingPermission, setChangingPermission] = useState(false);
+  const config = useAcpConfiguration(view?.options, async (configId, value) => {
+    const result = await window.yispace.call<Pick<AcpSnapshot, 'options'>>('terminal.acp.configure', {
+      id, configId, value, optionsOnly: true,
+    });
+    if (mounted.current) configured(result.options);
+    return result.options;
+  }, message => { if (mounted.current) report(message); });
   const importingRef = useRef(false);
   const input = useRef<HTMLTextAreaElement>(null);
-  const capabilities = useCapabilityPicker(draftEntry, input, { terminalId: id }, pluginKey, {
-    visible: visible && !record.target, skillsOnly: !!record.remoteEndpoint, workspace: record.workspace,
-    remotePermission: record.remotePermission ?? DEFAULT_REMOTE_PERMISSION,
-  });
   const backdropRef = useRef<HTMLDivElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
   const mounted = useRef(true);
   const [backdropWidth, setBackdropWidth] = useState<number>();
   const [agents, setAgents] = useState<AcpAgent[]>([]);
   const [mention, setMention] = useState<{ start: number; end: number; query: string; index: number }>();
+  const mentionRef = useRef(mention);
+  const compositionStart = useRef(0);
+  function updateMention(next?: { start: number; end: number; query: string; index: number }) {
+    mentionRef.current = next;
+    setMention(next);
+  }
+  function closeMention() {
+    updateMention(undefined);
+  }
+  const capabilities = useCapabilityPicker(draftEntry, input, { terminalId: id }, pluginKey, {
+    visible: visible && !record.target,
+    skillsOnly: !!record.remoteEndpoint,
+    workspace: record.workspace,
+    remotePermission: record.remotePermission ?? DEFAULT_REMOTE_PERMISSION,
+    onOpen: closeMention,
+  });
   const [pickerTab, setPickerTab] = useState<'create' | 'existing' | 'contacts' | 'chats'>('create');
   const [manualPickerTab, setManualPickerTab] = useState(false);
   const [configureTarget, setConfigureTarget] = useState<{
@@ -195,7 +225,7 @@ export function AcpComposer({
     }).catch(() => {});
     refresh();
     const off = window.yispace.onChanged(refresh);
-    const offWork = window.yispace.onWorkUpdate(() => refresh());
+    const offWork = window.yispace.onWorkUpdate((_id, config) => { if (!config) refresh(); });
     return () => { alive = false; off(); offWork(); };
   }, [id, record.remoteEndpoint]);
   const mentionQuery = mention?.query.trim().toLowerCase() ?? '';
@@ -273,19 +303,37 @@ export function AcpComposer({
     const active = pickerRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
     active?.scrollIntoView({ block: 'nearest' });
   }, [mention?.query, activeMentionIndex, !!mention, pickerTab]);
-  function detectMention(text: string, caret: number) {
+  function detectMention(text: string, caret: number, inserted: string) {
     if (record.remoteEndpoint || record.target) return;
-    const start = text.lastIndexOf('@', caret - 1);
-    const query = text.slice(start + 1, caret);
-    const bound = draftEntry.read().draft.agentMentions.some(ref => ref.start === start);
-    if (start >= 0 && !bound && !/[\w.@]/.test(text[start - 1] ?? '') && !/[\n@]/.test(query)) {
-      setMention((prev) =>
-        prev && prev.start === start && prev.end === caret && prev.query === query
+    const boundStarts = new Set(draftEntry.read().draft.agentMentions.map((ref) => ref.start));
+    const hasMatch = (query: string) => {
+      const lower = query.trim().toLowerCase();
+      if (!lower) return true;
+      return (
+        newAgentOptions.some((option) => option.searchText.includes(lower)) ||
+        agents.some((agent) =>
+          `${agent.name} ${agentEngineLabel(agent.engine, agent.remote)} ${workEngines[agent.engine].command} ${agent.model ?? ''}`
+            .toLowerCase()
+            .includes(lower),
+        ) ||
+        chatDelegationTargets(state).some((option) =>
+          `${option.name} ${option.detail} ${option.kind === 'contact' ? '联系人 通讯录' : option.kind === 'group' ? '群聊' : '私聊'}`
+            .toLowerCase()
+            .includes(lower),
+        )
+      );
+    };
+    const match = detectMentionTrigger(text, caret, inserted, mentionRef.current?.start, boundStarts, hasMatch, true);
+    if (match) {
+      if (!mentionRef.current) capabilities.close();
+      const prev = mentionRef.current;
+      updateMention(
+        prev && prev.start === match.start && prev.end === match.end && prev.query === match.query
           ? prev
-          : { start, end: caret, query, index: 0 },
+          : { start: match.start, end: match.end, query: match.query, index: 0 },
       );
     } else {
-      setMention(undefined);
+      closeMention();
     }
   }
   function insertTarget(option: MentionOption, start: number, end: number, worktree?: { name?: string }) {
@@ -298,11 +346,11 @@ export function AcpComposer({
     let ordinal = 1;
     while (current.agentMentions.some(ref => ref.key !== key && ref.label === label)) label = base + '·' + (++ordinal);
     const value = label + ' ';
-    const edit = replaceDraftRange(current.text, current.agentMentions, start, end, value);
+    const edit = replaceDraftRange(current.text, current.agentMentions, start, end, value, current.capabilityMentions);
     edit.agentMentions.push({ key, start, label, pending });
     edit.agentMentions.sort((a, b) => a.start - b.start);
     draftEntry.edit(edit);
-    setMention(undefined);
+    closeMention();
     setConfigureTarget(undefined);
     requestAnimationFrame(() => {
       input.current?.focus();
@@ -314,7 +362,7 @@ export function AcpComposer({
     const { start, end } = mention;
     if (option.kind === 'create') {
       setConfigureTarget({ option, start, end });
-      setMention(undefined);
+      closeMention();
     } else insertTarget(option, start, end);
   }
   const syncBackdropScroll = () => {
@@ -349,7 +397,7 @@ export function AcpComposer({
       observer.disconnect();
       window.removeEventListener('resize', resize);
     };
-  }, [draft.text, draft.agentMentions.length]);
+  }, [draft.text, draft.agentMentions.length, draft.capabilityMentions.length]);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -376,14 +424,14 @@ export function AcpComposer({
   const selectedMode = record.remoteEndpoint ? record.remotePermission ?? DEFAULT_REMOTE_PERMISSION : view?.permission?.value;
   const currentPermission = permissionChoices.find(choice => choice.value === selectedMode);
   const CurrentPermissionIcon = permissionMeta[currentPermission?.level ?? 'read-only'].Icon;
-  const disabled = !view?.connected || sending || importing || configuring || creatingAgent;
+  const disabled = !view?.connected || sending || importing || changingPermission || creatingAgent;
   const hasDraft = !!draft.text.trim() || draft.attachments.length > 0;
   const queueing = !!view?.working || !!view?.queued.length;
   function insert(text: string) {
-    const { text: current, agentMentions } = draftEntry.read().draft;
+    const { text: current, agentMentions, capabilityMentions } = draftEntry.read().draft;
     const a = input.current?.selectionStart ?? current.length,
       b = input.current?.selectionEnd ?? a;
-    draftEntry.edit(replaceDraftRange(current, agentMentions, a, b, text));
+    draftEntry.edit(replaceDraftRange(current, agentMentions, a, b, text, capabilityMentions));
     requestAnimationFrame(() => {
       input.current?.focus();
       input.current?.setSelectionRange(a + text.length, a + text.length);
@@ -417,6 +465,7 @@ export function AcpComposer({
     let accepted = false;
     let submitted = draft;
     try {
+      if (!await config.flush()) return;
       for (const ref of draft.agentMentions) {
         if (!ref.pending) continue;
         if (mounted.current) setCreatingTarget(ref);
@@ -424,20 +473,22 @@ export function AcpComposer({
           id, input: ref.pending,
         });
         // Keep successful creations in the draft if a later creation or submission fails.
-        const resolved = resolveDraftAgent(submitted.text, submitted.agentMentions, ref.key, target);
+        const resolved = resolveDraftAgent(submitted.text, submitted.agentMentions, ref.key, target, submitted.capabilityMentions);
         const current = draftEntry.read().draft;
         if (current === submitted) {
           draftEntry.edit(resolved);
           submitted = draftEntry.read().draft;
         } else {
           if (current.agentMentions.some(item => item.key === ref.key))
-            draftEntry.edit(resolveDraftAgent(current.text, current.agentMentions, ref.key, target));
+            draftEntry.edit(resolveDraftAgent(current.text, current.agentMentions, ref.key, target, current.capabilityMentions));
           submitted = { ...submitted, ...resolved };
         }
       }
+      const inlineCapabilities = capabilities.inlineFor(submitted.capabilityMentions);
       await window.yispace.call('terminal.acp.send', {
         id,
         capabilityIds: capabilities.ids,
+        ...(inlineCapabilities?.length && { inlineCapabilities }),
         text: submitted.text,
         attachments: draft.attachments.map((f) => f.id),
         inlineMentions: submitted.agentMentions.map(({ key, start, label }) => ({ id: key, start, label })),
@@ -451,7 +502,8 @@ export function AcpComposer({
         );
       }
       accepted = true;
-      setMention(undefined);
+      closeMention();
+      capabilities.close();
       if (mounted.current) {
         if (!queueing) sent();
         input.current?.focus();
@@ -470,20 +522,12 @@ export function AcpComposer({
   const effortChoices = codex && effort?.choices.length && !effort.choices.some(choice => choice.value === 'default')
     ? [...effort.choices, { value: 'default', name: '模型默认' }]
     : effort?.choices.length ? effort.choices : codex ? undefined : [];
-  const modelId = model?.value ?? record.acpModel;
-  const reasoning = record.acpReasoningEffort === 'default' ? 'default'
-    : effort?.value ?? record.acpReasoningEffort ?? 'default';
-  async function configure(kind: AcpOption['kind'], value: string | null) {
+  const modelId = config.pending.model ?? model?.value ?? record.acpModel;
+  const reasoning = config.pending.effort ?? (codex && record.acpReasoningEffort === 'default' ? 'default'
+    : effort?.value || record.acpReasoningEffort || 'default');
+  function configure(kind: AcpOption['kind'], value: string | null) {
     if (!value || disabled || queueing || value === (kind === 'model' ? modelId : reasoning)) return;
-    const configId = kind === 'model' ? model?.id ?? 'model' : effort?.id ?? 'reasoning_effort';
-    setConfiguring(true);
-    try {
-      await window.yispace.call('terminal.acp.configure', { id, configId, value });
-    } catch (e) {
-      if (mounted.current) report(String(e));
-    } finally {
-      if (mounted.current) setConfiguring(false);
-    }
+    config.choose(kind, value);
   }
   return (
     <div
@@ -797,10 +841,11 @@ export function AcpComposer({
         </div>
       )}
       {(() => {
-        const mentionSegments = draft.agentMentions.length
-          ? splitDraftMentions(draft.text, draft.agentMentions)
-          : [];
-        const hasInlineMentions = mentionSegments.some(segment => segment.kind === 'mention');
+        const mentionSegments =
+          draft.agentMentions.length || draft.capabilityMentions.length
+            ? splitDraftMentions(draft.text, draft.agentMentions, draft.capabilityMentions)
+            : [];
+        const hasInlineMentions = mentionSegments.some((segment) => segment.kind !== 'text');
         return (
           <>{capabilities.content}<ComposerEditor
             ref={input}
@@ -814,6 +859,17 @@ export function AcpComposer({
                 >
                   {mentionSegments.map((segment, index) => {
                     if (segment.kind === 'text') return <span key={index}>{segment.text}</span>;
+                    if (segment.kind === 'capability') {
+                      const { ref } = segment;
+                      return (
+                        <mark
+                          key={`cap-${ref.key}-${ref.start}`}
+                          className={`acp-draft-mention is-capability${ref.kind ? ` is-${ref.kind}` : ''}`}
+                        >
+                          {ref.label}
+                        </mark>
+                      );
+                    }
                     const { ref } = segment;
                     const agent = !ref.pending ? agents.find(item => item.id === ref.key) : undefined;
                     const tone = ref.key.startsWith('contact:') || ref.key.startsWith('conversation:')
@@ -842,29 +898,50 @@ export function AcpComposer({
             aria-activedescendant={mention && mentionOptions[activeMentionIndex] ? `acp-agent-${mentionOptions[activeMentionIndex].key}` : undefined}
             onScroll={syncBackdropScroll}
             onChange={(e) => {
-              draftEntry.edit(editDraftText(draft.text, e.target.value, draft.agentMentions, e.target.selectionStart));
-              if((e.nativeEvent as InputEvent).inputType==='insertFromPaste') capabilities.close();
-              else if (!record.target) capabilities.detect(e.target.value,e.target.selectionStart);
-              detectMention(e.target.value, e.target.selectionStart);
-            }}
-            onClick={(event) => {capabilities.close();detectMention(event.currentTarget.value, event.currentTarget.selectionStart);}}
-            onKeyUp={(event) => {
-              if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
-                detectMention(event.currentTarget.value, event.currentTarget.selectionStart);
+              const caret = e.target.selectionStart;
+              const inserted = (e.nativeEvent as InputEvent).data ?? insertedRange(draft.text, e.target.value, caret).inserted;
+              draftEntry.edit(editDraftText(draft.text, e.target.value, draft.agentMentions, caret, draft.capabilityMentions));
+              const event = e.nativeEvent as InputEvent;
+              if (event.inputType?.startsWith('insertFromPaste')) {
+                capabilities.close();
+                closeMention();
+              } else if (!event.isComposing) {
+                if (!record.target) capabilities.detect(e.target.value, caret, inserted);
+                detectMention(e.target.value, caret, inserted);
               }
             }}
-            onBlur={() => {capabilities.close();setMention(undefined);}}
+            onCompositionStart={(e) => {
+              compositionStart.current = e.currentTarget.selectionStart;
+            }}
+            onCompositionEnd={(e) => {
+              const { value, selectionStart } = e.currentTarget;
+              const inserted = e.data || value.slice(compositionStart.current, selectionStart);
+              if (!record.target) capabilities.detect(value, selectionStart, inserted);
+              detectMention(value, selectionStart, inserted);
+            }}
+            onClick={() => { capabilities.close(); closeMention(); }}
+            onBlur={() => { capabilities.close(); closeMention(); }}
             onKeyDown={(event) => {
-              if(capabilities.handle(event)) return;
+              if (capabilities.handle(event)) return;
               if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-              if (!mention && event.key === 'Backspace' && draft.agentMentions.length) {
+              if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) closeMention();
+              if (!mention && (event.key === 'Backspace' || event.key === 'Delete') && (draft.agentMentions.length || draft.capabilityMentions.length)) {
                 const start = event.currentTarget.selectionStart;
                 const end = event.currentTarget.selectionEnd;
                 if (start === end) {
-                  const targetRef = draft.agentMentions.find(ref => ref.start + ref.label.length === start);
+                  const targetRef = [...draft.agentMentions, ...draft.capabilityMentions].find((ref) =>
+                    start === (event.key === 'Backspace' ? ref.start + ref.label.length : ref.start),
+                  );
                   if (targetRef) {
                     event.preventDefault();
-                    const next = replaceDraftRange(draft.text, draft.agentMentions, targetRef.start, start, '');
+                    const next = replaceDraftRange(
+                      draft.text,
+                      draft.agentMentions,
+                      targetRef.start,
+                      targetRef.start + targetRef.label.length,
+                      '',
+                      draft.capabilityMentions,
+                    );
                     draftEntry.edit(next);
                     requestAnimationFrame(() => {
                       input.current?.focus();
@@ -877,12 +954,12 @@ export function AcpComposer({
               if (!mention) return;
               if (event.key === 'Escape') {
                 event.preventDefault();
-                setMention(undefined);
+                closeMention();
               }
               if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
                 event.preventDefault();
                 if (!mentionOptions.length) return;
-                setMention({
+                updateMention({
                   ...mention,
                   index:
                     (activeMentionIndex + (event.key === 'ArrowDown' ? 1 : -1) + mentionOptions.length) %
@@ -918,13 +995,14 @@ export function AcpComposer({
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
                 if (mention) {
-                  setMention(undefined);
+                  closeMention();
                   input.current?.focus();
                   return;
                 }
+                capabilities.close();
                 const caret = input.current?.selectionStart ?? draft.text.length;
                 input.current?.focus();
-                setMention({ start: caret, end: input.current?.selectionEnd ?? caret, query: '', index: 0 });
+                updateMention({ start: caret, end: input.current?.selectionEnd ?? caret, query: '', index: 0 });
               }}
             >
               <AtSign size={17} />
@@ -943,7 +1021,7 @@ export function AcpComposer({
               icon={<CurrentPermissionIcon size={13} />}
               appearance={`permission-trigger level-${currentPermission.level}`}
               panelClass="permission-picker"
-              disabled={sending || configuring || queueing || (!record.remoteEndpoint && !view?.connected)}
+              disabled={sending || changingPermission || queueing || (!record.remoteEndpoint && !view?.connected)}
             >
               {(close) => (
                 <>
@@ -965,13 +1043,13 @@ export function AcpComposer({
                           onClick={async () => {
                             close();
                             if (active) return;
-                            setConfiguring(true);
+                            setChangingPermission(true);
                             try {
                               await window.yispace.call('terminal.acp.permission', { id, permission });
                             } catch (error) {
                               if (mounted.current) report(String(error));
                             } finally {
-                              if (mounted.current) setConfiguring(false);
+                              if (mounted.current) setChangingPermission(false);
                             }
                           }}
                         >

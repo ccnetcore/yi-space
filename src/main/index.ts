@@ -14,6 +14,7 @@ import { join, resolve } from 'node:path';
 import { existsSync } from 'node:fs';
 import { Service } from './service';
 import { disposeSshDrags, sshFiles } from './ssh-files';
+import { SshMonitorManager } from './ssh-monitor';
 import { resolveDataRoot } from './data-paths';
 import { Diagnostics, errorContext } from './diagnostics';
 import { CLIENT_USER_AGENT, clientRequestHeaders, configureClientUserAgent } from '../shared/client-identity';
@@ -28,6 +29,7 @@ let window: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let service: Service;
 let hostManager: HostManager | undefined;
+let sshMonitor: SshMonitorManager | undefined;
 let quitting = false;
 let noticed = false;
 let changedTimer: NodeJS.Timeout | undefined;
@@ -112,13 +114,17 @@ if (!app.requestSingleInstanceLock()) {
         : resolve('node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe');
       if (!existsSync(runtime)) throw new Error('缺少打包的 Codex 运行时，请重新安装或运行 npm ci');
       service = new Service(dataRoot, runtime);
+      sshMonitor = new SshMonitorManager(service.store);
       setLocale(normalizeLocale(service.store.state.settings.locale));
       hostManager = new HostManager(service, dataRoot, (event, data) => {
         if (!window || window.isDestroyed()) return;
         if (event === 'changed') window.webContents.send('yispace:changed');
         else if (event === 'work') window.webContents.send('yispace:work', data);
         else if (event === 'terminal') window.webContents.send('yispace:terminal', data);
-        else if (event === 'host-status') window.webContents.send('yispace:host-status', data);
+        else if (event === 'host-status') {
+          if (hostManager?.isRemote) sshMonitor?.dispose();
+          window.webContents.send('yispace:host-status', data);
+        }
       });
       void hostManager.start();
       Menu.setApplicationMenu(null);
@@ -151,6 +157,7 @@ if (!app.requestSingleInstanceLock()) {
         if (isMainFrame && !isInPlace) rendererDeepLinkReady = false;
       });
       window.on('closed', () => {
+        sshMonitor?.dispose();
         rendererDeepLinkReady = false;
       });
       window.once('ready-to-show', () => window?.show());
@@ -194,10 +201,34 @@ if (!app.requestSingleInstanceLock()) {
       };
       service.store.on('changed', notify);
       service.terminals.on('changed', notify);
-      service.terminals.on('work-update', (id: string) => {
-        if (!hostManager?.isRemote && window && !window.isDestroyed()) window.webContents.send('yispace:work', id);
+      service.terminals.on('work-update', (id: string, config?: import('../shared/workbench').AcpConfigUpdate) => {
+        if (!hostManager?.isRemote && window && !window.isDestroyed()) window.webContents.send('yispace:work', id, config);
       });
       service.connections.on('changed', notify);
+      const syncMonitorSessions = () => {
+        if (!sshMonitor) return;
+        const ids = sshMonitor.activeIds();
+        if (!ids.length) return;
+        const processes = service.terminals.states();
+        for (const id of ids) {
+          const record = service.store.state.terminals.find((item) => item.id === id && !item.archivedAt);
+          if (record?.target?.kind !== 'ssh') {
+            sshMonitor.markOffline(id);
+            continue;
+          }
+          const proc = processes.find((item) => item.id === id);
+          if (proc?.status === 'exited' && proc.error) {
+            sshMonitor.markOffline(id);
+          }
+        }
+      };
+      service.store.on('changed', syncMonitorSessions);
+      service.terminals.on('changed', syncMonitorSessions);
+      sshMonitor.on('snapshot', (snapshot) => {
+        if (!hostManager?.isRemote && window && !window.isDestroyed()) {
+          window.webContents.send('yispace:ssh-monitor', snapshot);
+        }
+      });
       service.terminals.on('data', (event) => {
         if (!hostManager?.isRemote && window && !window.isDestroyed()) window.webContents.send('yispace:terminal', event);
       });
@@ -227,6 +258,7 @@ if (!app.requestSingleInstanceLock()) {
         service.connections.stop();
         service.plugins.cancel();
         service.scheduler.dispose();
+        sshMonitor?.dispose();
         service.terminals.dispose();
         service.codexImport.dispose();
       });
@@ -292,9 +324,26 @@ if (!app.requestSingleInstanceLock()) {
             void requestQuit();
             return { ok: true };
           }
+          if (method === 'ssh.monitor.start' || method === 'ssh.monitor.refresh' || method === 'ssh.monitor.stop') {
+            if (hostManager?.isRemote) throw new Error('请从本地 SSH 会话查看服务器监控');
+            const id = typeof input?.id === 'string' ? input.id : '';
+            if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+              throw new Error('无效的 SSH 会话 ID');
+            }
+            if (method === 'ssh.monitor.stop') {
+              sshMonitor?.stop(id);
+              return { ok: true, value: true };
+            }
+            const value = method === 'ssh.monitor.refresh' ? sshMonitor!.refresh(id) : sshMonitor!.start(id);
+            return { ok: true, value };
+          }
           if (method === 'ssh.files') {
             if (hostManager?.isRemote) throw new Error('请从本地 SSH 会话操作文件');
-            return { ok: true, value: await sshFiles(service.store, window, windowIcon, input) };
+            const owner = window;
+            const value = await service.terminals.withSshFiles(input?.id, () =>
+              sshFiles(service.store, owner, windowIcon, input),
+            );
+            return { ok: true, value };
           }
           const value = await hostManager!.call(method, input);
           return { ok: true, value };
@@ -379,6 +428,7 @@ app.on('before-quit', (event) => {
   void requestQuit();
 });
 app.on('will-quit', () => {
+  sshMonitor?.dispose();
   disposeSshDrags();
   void hostManager?.stop();
   service?.updater.stopPolling();

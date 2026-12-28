@@ -1212,10 +1212,30 @@ hr {
   background: color-mix(in srgb, var(--accent) 20%, transparent);
   border-radius: 4px;
 }
-.mine .chat-inline-mention {
+.chat-mention-backdrop mark.is-capability,
+.chat-inline-capability {
+  color: inherit;
+  background: color-mix(in srgb, light-dark(#d97706, #f59e0b) 22%, transparent);
+  border-radius: 4px;
+}
+.chat-mention-backdrop mark.is-capability.is-mcp,
+.chat-inline-capability.is-mcp {
+  background: color-mix(in srgb, light-dark(#0f766e, #5ec4b6) 22%, transparent);
+}
+.chat-mention-backdrop mark.is-capability.is-extension,
+.chat-inline-capability.is-extension {
+  background: color-mix(in srgb, light-dark(#7c3aed, #a78bfa) 20%, transparent);
+}
+.chat-mention-backdrop mark.is-capability.is-ssh,
+.chat-inline-capability.is-ssh {
+  background: color-mix(in srgb, light-dark(#0284c7, #38bdf8) 20%, transparent);
+}
+.mine .chat-inline-mention,
+.mine .chat-inline-capability {
   background: color-mix(in srgb, currentColor 20%, transparent);
 }
-p:has(.chat-inline-mention) {
+p:has(.chat-inline-mention),
+p:has(.chat-inline-capability) {
   white-space: pre-wrap;
 }
 .attachment-chips {

@@ -1,5 +1,7 @@
 export const sshAvatars = ['server', 'cloud', 'database', 'box', 'globe', 'code'] as const;
 export type SshAvatar = (typeof sshAvatars)[number];
+export const defaultSshIdleMinutes = 30;
+export const maxSshIdleMinutes = 10080;
 
 export interface SshProfile {
   name: string;

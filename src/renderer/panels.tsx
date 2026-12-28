@@ -1051,7 +1051,13 @@ export function SettingsPanel({
               }}
             />
           )}
-          {tab === 'ssh' && <SshSettings servers={state.settings.sshServers} remote={state.hostContext?.mode === 'remote'} />}
+          {tab === 'ssh' && (
+            <SshSettings
+              servers={state.settings.sshServers}
+              idleTimeoutMinutes={state.settings.sshIdleTimeoutMinutes}
+              remote={state.hostContext?.mode === 'remote'}
+            />
+          )}
           {tab === 'provider' && <ProviderForm state={state} act={act} />}
           {tab === 'hosts' && <HostsSettings autoOpenPair={autoOpenPair} deepLink={deepLink} />}
           {tab === 'desktopAcp' && (

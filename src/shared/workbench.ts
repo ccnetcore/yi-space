@@ -12,6 +12,8 @@ export interface AcpEntry {
   id: string;
   kind: 'user' | 'assistant' | 'thought' | 'tool' | 'plan';
   images?: AcpImage[];
+  capabilityNames?: string[];
+  inlineCapabilities?: import('./capabilities').InlineCapability[];
   title?: string;
   status?: string;
   output?: string;
@@ -38,6 +40,7 @@ export interface AcpOption {
   value: string;
   choices: { value: string; name: string }[];
 }
+export type AcpConfigUpdate = Pick<AcpSnapshot, 'options' | 'permission'>;
 export interface AcpSnapshot {
   questions?: AcpQuestionForm[];
   activeInputId?: string;

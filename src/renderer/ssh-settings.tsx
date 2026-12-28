@@ -15,6 +15,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  defaultSshIdleMinutes,
+  maxSshIdleMinutes,
   pairingKey,
   sshAddress,
   sshAvatars,
@@ -326,7 +328,18 @@ function SshEditor({
   );
 }
 
-export function SshSettings({ servers = [], remote }: { servers?: SshServer[]; remote: boolean }) {
+export function SshSettings({
+  servers = [],
+  idleTimeoutMinutes = defaultSshIdleMinutes,
+  remote,
+}: {
+  servers?: SshServer[];
+  idleTimeoutMinutes?: number;
+  remote: boolean;
+}) {
+  const [idleDraft, setIdleDraft] = useState<string>();
+  const savedIdle = idleTimeoutMinutes === 0 ? 'never' : String(idleTimeoutMinutes);
+  const idle = idleDraft ?? savedIdle;
   const [discovery, setDiscovery] = useState<SshDiscovery>();
   const [scanning, setScanning] = useState(false);
   const [editor, setEditor] = useState<SshServer | SshEndpoint | 'new'>();
@@ -441,6 +454,53 @@ export function SshSettings({ servers = [], remote }: { servers?: SshServer[]; r
           </button>
         </div>
       </header>
+
+      <form
+        className="ssh-group ssh-row ssh-idle"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void change(async () => {
+            await window.yispace.call('ssh.setIdleTimeout', idle === 'never' ? 0 : Number(idle));
+            setIdleDraft(undefined);
+            setNotice('已更新所有 SSH 会话的空闲设置');
+          });
+        }}
+      >
+        <div className="settings-row-label">自动空闲断开</div>
+        <div className="ssh-idle-options">
+          <select
+            aria-label="空闲连接"
+            className="settings-compact-select"
+            disabled={busy}
+            value={idle === 'never' ? 'never' : 'timeout'}
+            onChange={(event) => setIdleDraft(
+              event.target.value === 'never' ? 'never' : String(idleTimeoutMinutes || defaultSshIdleMinutes),
+            )}
+          >
+            <option value="timeout">超时自动断开</option>
+            <option value="never">永不自动断开</option>
+          </select>
+          {idle !== 'never' && (
+            <label>
+              <input
+                aria-label="空闲时长（分钟）"
+                className="settings-compact-number"
+                required
+                disabled={busy}
+                type="number"
+                min={1}
+                max={maxSshIdleMinutes}
+                value={idle}
+                onChange={(event) => setIdleDraft(event.target.value)}
+              />
+              分钟
+            </label>
+          )}
+          <button type="submit" className="settings-subtle-btn" disabled={busy || idle === savedIdle}>
+            应用
+          </button>
+        </div>
+      </form>
 
       <div className="ssh-toolbar">
         <div className="ssh-search">

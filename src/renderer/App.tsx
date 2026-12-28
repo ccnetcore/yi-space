@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { ChatDraftEntry, restoreChatMentions } from './chat-drafts';
 import { replaceDraftRange } from './acp-draft-mentions';
 import { selectionKey } from './session-capabilities';
+import { missingCapabilityNames } from '../shared/capabilities';
 import {
   MessageCircle,
   ContactRound,
@@ -1463,7 +1464,7 @@ function Chat({
       if (result?.attachments?.length) appendFiles(result.attachments);
       else if (result?.text) {
         const current = draftEntry.read().draft;
-        draftEntry.edit(replaceDraftRange(current.text, current.agentMentions, start, end, result.text));
+        draftEntry.edit(replaceDraftRange(current.text, current.agentMentions, start, end, result.text, current.capabilityMentions));
         requestAnimationFrame(() => {
           input.current?.focus();
           input.current?.setSelectionRange(start + result.text.length, start + result.text.length);
@@ -1592,7 +1593,7 @@ function Chat({
                 setRewinding(false);
                 setRewind(undefined);
                 if (restored) {
-                  const { inlineMentions, ...draft } = restored;
+                  const { inlineMentions, inlineCapabilities, ...draft } = restored;
                   draftEntry.edit({ ...draft, ...restoreChatMentions(restored, mentionName), replyTo: undefined });
                   resetEditor(value => value + 1);
                 }
@@ -1916,7 +1917,14 @@ function Chat({
                             </button>
                           )}
                           <div className="bubble">
-                            {!!m.capabilityNames?.length && <div className="message-mentions">{m.capabilityNames.map((name,index)=><span key={index}>${name}</span>)}</div>}
+                            {(() => {
+                              const extraCapabilities = missingCapabilityNames(m.capabilityNames, m.inlineCapabilities);
+                              return !!extraCapabilities.length && (
+                                <div className="message-mentions">
+                                  {extraCapabilities.map((name, index) => <span key={index}>${name}</span>)}
+                                </div>
+                              );
+                            })()}
                             {!!badges.length && (
                               <div className="message-mentions">
                                 {badges.map((id) => (
@@ -1927,6 +1935,7 @@ function Chat({
                             {m.taskAction && <TaskActionHeader action={m.taskAction} />}
                             <Markdown
                               inlineMentions={m.inlineMentions}
+                              inlineCapabilities={m.inlineCapabilities}
                               remarkPlugins={[remarkGfm]}
                               components={{
                                 pre: CopyableCode,
@@ -1962,6 +1971,7 @@ function Chat({
                                             text: '',
                                             mentions: [],
                                             agentMentions: [],
+                                            capabilityMentions: [],
                                             attachments: [],
                                           });
                                           resetEditor(value => value + 1);

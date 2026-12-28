@@ -15,3 +15,15 @@ export interface Capability {
 }
 export const capabilityLabels = { extension: '扩展', skill: 'Skills', mcp: 'MCP', ssh: 'SSH' };
 export type CapabilityContext = { terminalId: string } | { conversationId: string };
+export interface InlineCapability {
+  id: string;
+  start: number;
+  label: string;
+  kind?: CapabilityKind;
+}
+export function missingCapabilityNames(names?: string[], inline?: InlineCapability[]) {
+  if (!names?.length) return [];
+  if (!inline?.length) return names;
+  const shown = new Set(inline.map((ref) => ref.label.slice(1)));
+  return names.filter((name) => !shown.has(name));
+}

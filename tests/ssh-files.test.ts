@@ -73,9 +73,11 @@ test.each([0, 1, 2])(
   },
 );
 
-test('rejects an unrelated session and unsafe local download components', async () => {
+test('rejects an unrelated session, invalid chmod mode and unsafe local download components', async () => {
   await expect(call({ id: randomUUID(), action: 'list', path: '/' })).rejects.toThrow('SSH 会话');
   await expect(call({ action: 'delete', path: '/tmp/..' })).rejects.toThrow();
+  await expect(call({ action: 'chmod', path: '/tmp/a', mode: 0o10000 })).rejects.toThrow();
+  await expect(call({ action: 'chmod', path: '/tmp/a', mode: -1 })).rejects.toThrow();
   expect(sshRequest).not.toHaveBeenCalled();
   for (const name of ['..', '.', '', 'dir/file', 'dir\\file']) expect(() => localName(name)).toThrow();
 });

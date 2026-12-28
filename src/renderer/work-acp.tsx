@@ -1,10 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AcpComposer } from './acp-composer';
 import { AcpQuestionCard } from './acp-question-card';
 import { chatTimestamp } from '../shared/chat-turns';
 import { useI18n } from './i18n';
 import { waitingForAcpAnswer } from '../shared/workbench';
-import { inlineAgentParts, parseAcpInput } from '../shared/acp-tasks';
+import { inlineAgentParts, parseAcpInput, type AcpAgentReference } from '../shared/acp-tasks';
+import { missingCapabilityNames, type InlineCapability } from '../shared/capabilities';
+import { CapabilityTabIcon } from './capability-picker';
 import { AcpFloatingActions, useAcpContentWidth } from './acp-floating-actions';
 import { ModeTransition } from './work-mode-transition';
 import { ChatDraftEntry } from './chat-drafts';
@@ -37,6 +39,12 @@ import { antigravityInstallUrl, workEngines, workInstallArgs, type WorkEngine } 
 import { AcpTag, EngineMark } from './codex-mark';
 import { SessionMark } from './ssh-ui';
 
+const AcpMarkdown = memo(function AcpMarkdown({ text, answer }: { text: string; answer?: boolean }) {
+  return <MessageMarkdown remarkPlugins={[remarkGfm]} components={{ pre: answer ? CopyableCode : HighlightedCode }}>
+    {text}
+  </MessageMarkdown>;
+});
+
 const operationStates: Record<string, string> = {
   pending: '等待中',
   in_progress: '执行中',
@@ -63,31 +71,98 @@ function entryImages(owner: string, entry: AcpEntry) {
   return entry.images?.map((image) => <InlineImage key={image.id} owner={owner} image={image} />);
 }
 
-function AcpUserContent({ text }: { text: string }) {
-  const parsed = parseAcpInput(text);
+function renderAcpInlineBody(
+  body: string,
+  agents: AcpAgentReference[] = [],
+  capabilities: InlineCapability[] = [],
+) {
+  const tokens: (
+    | { kind: 'agent'; start: number; label: string; agent: AcpAgentReference }
+    | { kind: 'capability'; start: number; label: string; capability: InlineCapability }
+  )[] = [];
+  for (const agent of agents) {
+    if (agent.start !== undefined && agent.label) {
+      tokens.push({ kind: 'agent', start: agent.start, label: agent.label, agent });
+    }
+  }
+  for (const capability of capabilities) {
+    tokens.push({ kind: 'capability', start: capability.start, label: capability.label, capability });
+  }
+  tokens.sort((left, right) => left.start - right.start);
+  const parts: (string | (typeof tokens)[number])[] = [];
+  let cursor = 0;
+  for (const token of tokens) {
+    if (token.start < cursor || !body.startsWith(token.label, token.start)) continue;
+    if (token.start > cursor) parts.push(body.slice(cursor, token.start));
+    parts.push(token);
+    cursor = token.start + token.label.length;
+  }
+  if (!parts.length) return undefined;
+  if (cursor < body.length) parts.push(body.slice(cursor));
+  return (
+    <div className="acp-user-body">
+      {parts.map((part, index) =>
+        typeof part === 'string' ? (
+          part
+        ) : part.kind === 'agent' ? (
+          <span className="acp-user-mention-pill" key={index} title={part.agent.name}>
+            {part.agent.engine && part.agent.engine in workEngines && <EngineMark engine={part.agent.engine} size={12} />}
+            {part.agent.kind && <MessageSquareText size={12} />}
+            {part.label}
+          </span>
+        ) : (
+          <span
+            className={`acp-user-mention-pill is-capability${part.capability.kind ? ` is-${part.capability.kind}` : ''}`}
+            key={index}
+            title={part.label}
+          >
+            {part.capability.kind && <CapabilityTabIcon kind={part.capability.kind} size={12} />}
+            {part.label}
+          </span>
+        ),
+      )}
+    </div>
+  );
+}
+
+function AcpUserContent({ entry }: { entry: AcpEntry }) {
+  const parsed = parseAcpInput(entry.text);
+  const extraCapabilities = missingCapabilityNames(entry.capabilityNames, entry.inlineCapabilities);
+  const capBadges = !!extraCapabilities.length && (
+    <div className="acp-user-mentions">
+      {extraCapabilities.map((name, index) => (
+        <span className="acp-user-mention-pill is-capability" key={`cap-${name}-${index}`}>
+          <span>${name}</span>
+        </span>
+      ))}
+    </div>
+  );
   if (parsed.kind === 'references') {
-    const parts = inlineAgentParts(parsed.body, parsed.agents);
-    if (parts) return <div className="acp-user-body">{parts.map((part, index) =>
-      typeof part === 'string' ? part : <span className="acp-user-mention-pill" key={index} title={part.name}>
-        {part.engine && part.engine in workEngines && <EngineMark engine={part.engine} size={12} />}
-        {part.kind && <MessageSquareText size={12} />}
-        {part.label}
-      </span>)}</div>;
+    const hasInlineAgents = !!inlineAgentParts(parsed.body, parsed.agents);
+    const bodyNode = hasInlineAgents
+      ? renderAcpInlineBody(parsed.body, parsed.agents, entry.inlineCapabilities)
+      : entry.inlineCapabilities?.length
+        ? renderAcpInlineBody(parsed.body, [], entry.inlineCapabilities)
+        : undefined;
+    if (hasInlineAgents && bodyNode && !capBadges) return bodyNode;
     return (
       <div className="acp-user-structured">
-        <div className="acp-user-mentions">
-          {parsed.agents.map((agent, index) => (
-            <span className="acp-user-mention-pill" key={agent.id ?? `${agent.name}-${index}`}>
-              {agent.engine && agent.engine in workEngines && (
-                <span className="acp-user-mention-icon" aria-hidden="true">
-                  <EngineMark engine={agent.engine} size={12} />
-                </span>
-              )}
-              <span>@{agent.name}</span>
-            </span>
-          ))}
-        </div>
-        {parsed.body && <div className="acp-user-body">{parsed.body}</div>}
+        {capBadges}
+        {!hasInlineAgents && (
+          <div className="acp-user-mentions">
+            {parsed.agents.map((agent, index) => (
+              <span className="acp-user-mention-pill" key={agent.id ?? `${agent.name}-${index}`}>
+                {agent.engine && agent.engine in workEngines && (
+                  <span className="acp-user-mention-icon" aria-hidden="true">
+                    <EngineMark engine={agent.engine} size={12} />
+                  </span>
+                )}
+                <span>@{agent.name}</span>
+              </span>
+            ))}
+          </div>
+        )}
+        {bodyNode ?? (parsed.body && <div className="acp-user-body">{parsed.body}</div>)}
       </div>
     );
   }
@@ -121,7 +196,18 @@ function AcpUserContent({ text }: { text: string }) {
       </div>
     );
   }
-  return <>{parsed.text}</>;
+  const inlineBody = entry.inlineCapabilities?.length
+    ? renderAcpInlineBody(parsed.text, [], entry.inlineCapabilities)
+    : undefined;
+  if (capBadges) {
+    return (
+      <div className="acp-user-structured">
+        {capBadges}
+        {inlineBody ?? (parsed.text && <div className="acp-user-body">{parsed.text}</div>)}
+      </div>
+    );
+  }
+  return inlineBody ?? <>{parsed.text}</>;
 }
 
 function previewText(entry: AcpEntry, text = entry.text) {
@@ -178,9 +264,7 @@ function Operation({ entry, inspect, owner }: { entry: AcpEntry; inspect: Inspec
             {tool ? (
               output && <ToolOutput text={output} />
             ) : (
-              <MessageMarkdown remarkPlugins={[remarkGfm]} components={{ pre: HighlightedCode }}>
-                {output}
-              </MessageMarkdown>
+              <AcpMarkdown text={output} />
             )}
           </div>
         </details>
@@ -206,9 +290,7 @@ function ThoughtGroup({ entries, owner }: { entries: AcpEntry[]; owner: string }
         {entries.map((entry) => (
           <div className="acp-thought-line" key={entry.id}>
             {entryImages(owner, entry)}
-            <MessageMarkdown remarkPlugins={[remarkGfm]} components={{ pre: HighlightedCode }}>
-              {entry.text}
-            </MessageMarkdown>
+            <AcpMarkdown text={entry.text} />
           </div>
         ))}
       </div>
@@ -443,6 +525,7 @@ export function AcpSetup({
 
 export function AcpWorkspace({
   visible,
+  sshOffline,
   position,
   record,
   reconnect,
@@ -453,6 +536,7 @@ export function AcpWorkspace({
   onEditPrompt,
 }: {
   visible: boolean;
+  sshOffline: boolean;
   position: { acp?: number };
   state: Snapshot;
   inspect: Inspect;
@@ -475,8 +559,9 @@ export function AcpWorkspace({
   const [savingEditPrompt, setSavingEditPrompt] = useState(false);
   const entries = view?.entries ?? [];
   const boundary = clearedThrough ? entries.findIndex(item => item.id === clearedThrough) : -1;
-  const visibleEntries = boundary < 0 ? entries : entries.slice(boundary + 1);
-  const userTurns = visibleEntries.filter(item => item.kind === 'user');
+  const visibleEntries = useMemo(() => boundary < 0 ? entries : entries.slice(boundary + 1), [entries, boundary]);
+  const userTurns = useMemo(() => visibleEntries.filter(item => item.kind === 'user'), [visibleEntries]);
+  const blocks = useMemo(() => messageBlocks(visibleEntries), [visibleEntries]);
   const pluginKey = selectionKey(state, { terminalId: record.id }, record.remoteCredentialRevision);
   const [entry] = useState(() => {
     const existing = drafts.get(record.id) ?? new ChatDraftEntry();
@@ -543,11 +628,14 @@ export function AcpWorkspace({
         if (open && alive) setOpening(false);
       }
     };
-    setOpening(true);
-    const off = window.yispace.onWorkUpdate((id) => {
-      if (id === record.id) void read();
+    setOpening(!sshOffline);
+    const off = window.yispace.onWorkUpdate((id, config) => {
+      if (id !== record.id) return;
+      if (config) setView(previous => previous && { ...previous, ...config });
+      else void read();
     });
-    if (record.remoteEndpoint) void read().then(() => { if (alive) void read(true); });
+    if (sshOffline) void read();
+    else if (record.remoteEndpoint) void read().then(() => { if (alive) void read(true); });
     else void read(true);
     return () => {
       alive = false;
@@ -570,7 +658,7 @@ export function AcpWorkspace({
   }, [visible, view?.connected, position]);
   useLayoutEffect(() => {
     if (visible && pinned.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
-  }, [visible, view]);
+  }, [visible, visibleEntries, view?.working]);
   return (
     <section className="acp-workspace" data-content-width={contentWidth} aria-label={workEngines[record.engine].name + ' ACP 工作区'}>
       <div className="acp-transcript-wrap">
@@ -645,7 +733,7 @@ export function AcpWorkspace({
               <p>{boundary >= 0 ? '继续发送消息会沿用本次对话的上下文。' : record.target ? record.name : record.workspace}</p>
             </div>
           )}
-          {messageBlocks(visibleEntries).map((block) => {
+          {blocks.map((block) => {
             if ('error' in block) return (
               <p key={'error:' + block.promptId} role="alert" className="workbench-error acp-request-error">
                 {block.error}
@@ -668,9 +756,7 @@ export function AcpWorkspace({
             const hasUnsupportedEditAttachments = !!entry.images?.length || entry.text.includes('📎 ');
             return entry.kind === 'assistant' ? (
               <article key={entry.id} className="acp-answer">
-                <MessageMarkdown remarkPlugins={[remarkGfm]} components={{ pre: CopyableCode }}>
-                  {entry.text}
-                </MessageMarkdown>
+                <AcpMarkdown text={entry.text} answer />
                 {entryImages(record.id, entry)}
                 {block.copyable && (
                   <div className="acp-answer-actions">
@@ -740,7 +826,7 @@ export function AcpWorkspace({
                         <span>{t('common.edit')}</span>
                       </button>
                     </div>
-                    <div className="acp-user"><AcpUserContent text={entry.text} />{entryImages(record.id, entry)}</div>
+                    <div className="acp-user"><AcpUserContent entry={entry} />{entryImages(record.id, entry)}</div>
                   </>
                 )}
               </div>
@@ -765,7 +851,7 @@ export function AcpWorkspace({
             </section>
           ))}
           {view && (view.working || (visibleEntries.length > 0 && view.turnDurationMs !== undefined)) && <WorkingIndicator view={view} tool={workEngines[record.engine].name} />}
-          {view?.error && (
+          {view?.error && !sshOffline && (
             <p role="alert" className="workbench-error">
               {view.error}
             </p>
@@ -800,6 +886,7 @@ export function AcpWorkspace({
           record={record}
           view={view}
           state={state}
+          configured={options => setView(previous => previous && { ...previous, options })}
           report={report}
           sent={followLatest}
         />

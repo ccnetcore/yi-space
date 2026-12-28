@@ -1,6 +1,7 @@
 import type { AcpEntry, TerminalRecord } from '../shared/workbench';
 import { workEngines } from '../shared/work-engines';
 import { acpInputText } from '../shared/acp-tasks';
+import { missingCapabilityNames } from '../shared/capabilities';
 
 function literal(text: string, language = '') {
   const runs = text.match(/`+/g) ?? [];
@@ -14,6 +15,10 @@ export function acpTranscriptMarkdown(record: TerminalRecord, entries: readonly 
   for (const entry of entries) {
     parts.push('## ' + labels[entry.kind] + (entry.title ? ' · ' + entry.title.replace(/[\r\n]+/g, ' ') : ''));
     if (entry.status) parts.push('状态：' + entry.status);
+    if (entry.kind === 'user') {
+      const missing = missingCapabilityNames(entry.capabilityNames, entry.inlineCapabilities);
+      if (missing.length) parts.push(missing.map((name) => '$' + name).join(' '));
+    }
     if (entry.text) parts.push(entry.kind === 'tool' ? literal(entry.text) : entry.kind === 'user' ? acpInputText(entry.text) : entry.text);
     if (entry.output && entry.output !== entry.text) parts.push(literal(entry.output));
     for (const edit of entry.edits ?? []) {

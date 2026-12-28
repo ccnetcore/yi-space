@@ -1,6 +1,6 @@
 import type { ToolInfo } from './tool-info';
 import type { ReasoningEffort } from './reasoning';
-import type { TerminalProject, TerminalRecord, TerminalProcess, TerminalEvent, GitRepository } from './workbench';
+import type { AcpConfigUpdate, TerminalProject, TerminalRecord, TerminalProcess, TerminalEvent, GitRepository } from './workbench';
 import type { ConnectionsSnapshot } from './connections';
 import type { UpdateSource } from './update-source';
 import type { YxCatalog } from './model-catalog';
@@ -58,6 +58,7 @@ export type PanelWidthKey =
   | 'members';
 export interface Settings {
   sshServers?: import('./ssh').SshServer[];
+  sshIdleTimeoutMinutes?: number;
   desktopAcpDefaults?: Partial<Record<import('./work-engines').WorkEngine, {
     model: string;
     reasoningEffort: ReasoningEffort;
@@ -192,6 +193,7 @@ export interface Attachment {
 export interface Message {
   capabilityIds?: string[];
   capabilityNames?: string[];
+  inlineCapabilities?: import('./capabilities').InlineCapability[];
   id: string;
   conversationId: string;
   seq: number;
@@ -406,8 +408,9 @@ export interface Bridge {
   call<T = unknown>(method: string, input?: unknown): Promise<T>;
   onChanged(callback: () => void): () => void;
   onWindowActive(callback: (active: boolean) => void): () => void;
-  onWorkUpdate(callback: (id: string) => void): () => void;
+  onWorkUpdate(callback: (id: string, config?: AcpConfigUpdate) => void): () => void;
   onTerminal(callback: (event: TerminalEvent) => void): () => void;
+  onSshMonitor(callback: (snapshot: import('./ssh-monitor').SshMonitorSnapshot) => void): () => void;
   onHostStatus(callback: (context: import('./remote-host').HostContext) => void): () => void;
   onDeepLink?(callback: (url: string) => void): () => void;
 }

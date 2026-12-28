@@ -27,6 +27,7 @@ for (const transport of ['http', 'stdio'] as const)
     const store = new Store(data);
     store.mutate((state) => {
       state.settings.onboarded = true;
+      state.settings.learning = { accepted: true };
       state.terminalProjects.push({ id: 'project', name: '委派项目', workspace });
       state.terminals.push(
         {
@@ -189,11 +190,26 @@ for (const transport of ['http', 'stdio'] as const)
       expect(await page.locator('.desktop-composer .composer-bottom-left > .icon-button').evaluateAll(buttons =>
         buttons.slice(0,3).map(button => button.getAttribute('aria-label')),
       )).toEqual(['添加图片或文件','选择协作 Agent','选择会话插件']);
+      await input.click();
+      await page.keyboard.type('$');
+      await expect(page.locator('.cap-picker')).toBeVisible();
+      await input.press('Escape');
+      await expect(page.locator('.cap-picker')).toHaveCount(0);
+      await page.keyboard.type('abc');
+      await expect(page.locator('.cap-picker')).toHaveCount(0);
+      await input.fill('1');
+      await input.press('End');
+      await page.keyboard.type('$');
+      await expect(page.locator('.cap-picker')).toBeVisible();
       await input.fill('$fixture-skill');
       await page.getByRole('option',{name:/fixture-skill/}).click();
-      await input.fill('测试技能');
+      await expect(input).toHaveValue('$fixture-skill ');
+      await expect(page.locator('.acp-composer-backdrop .acp-draft-mention.is-capability.is-skill')).toHaveText('$fixture-skill');
+      await input.press('End');
+      await page.keyboard.insertText('测试技能');
       await input.press('Enter');
       await expect(page.getByText('技能路径已接收',{exact:true})).toBeVisible();
+      await expect(page.locator('.acp-user-mention-pill.is-capability').first()).toContainText('$fixture-skill');
       await expect(page.locator('.cap-chips')).toContainText('fixture-skill');
       await page.evaluate(() => window.yispace.call('terminal.tab', { action: 'open', id: 'worker' }));
       await expect(page.getByLabel('Claude Code ACP 工作区')).toBeVisible();
@@ -208,6 +224,17 @@ for (const transport of ['http', 'stdio'] as const)
       await expect(page.getByText('技能路径已接收', { exact: true })).toHaveCount(2);
       await page.locator('.cap-chips button').click();
       await expect(page.locator('.cap-chips')).toHaveCount(0);
+      await input.click();
+      await page.keyboard.type('@');
+      await expect(page.locator('.acp-agent-picker')).toBeVisible();
+      await input.press('Escape');
+      await expect(page.locator('.acp-agent-picker')).toHaveCount(0);
+      await page.keyboard.type('abc');
+      await expect(page.locator('.acp-agent-picker')).toHaveCount(0);
+      await input.fill('1');
+      await input.press('End');
+      await page.keyboard.type('@');
+      await expect(page.locator('.acp-agent-picker')).toBeVisible();
       await input.fill('@');
       const delegateTabs = page.locator('.acp-agent-picker-tabs button');
       await expect(delegateTabs.first()).toContainText('新建桌面端');

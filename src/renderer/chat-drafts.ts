@@ -1,10 +1,14 @@
 import type { Attachment, Message } from '../shared/types';
-import type { DraftAgentMention } from './acp-draft-mentions';
+import type { DraftAgentMention, DraftCapabilityMention } from './acp-draft-mentions';
 import { missingMentions } from '../shared/mentions';
 
-export function restoreChatMentions(message: Pick<Message, 'text' | 'mentions' | 'inlineMentions'>, name: (id: string) => string) {
-  const { text, mentions, inlineMentions } = message;
+export function restoreChatMentions(
+  message: Pick<Message, 'text' | 'mentions' | 'inlineMentions' | 'inlineCapabilities'>,
+  name: (id: string) => string,
+) {
+  const { text, mentions, inlineMentions, inlineCapabilities } = message;
   const agentMentions: DraftAgentMention[] = [];
+  const capabilityMentions: DraftCapabilityMention[] = [];
   let prefix = '';
   for (const key of missingMentions(text, mentions, name, inlineMentions)) {
     const label = '@' + name(key);
@@ -14,7 +18,10 @@ export function restoreChatMentions(message: Pick<Message, 'text' | 'mentions' |
   for (const ref of inlineMentions ?? []) {
     agentMentions.push({ key: ref.id, label: ref.label, start: prefix.length + ref.start });
   }
-  return { text: prefix + text, agentMentions, mentions: [] };
+  for (const ref of inlineCapabilities ?? []) {
+    capabilityMentions.push({ key: ref.id, label: ref.label, start: prefix.length + ref.start, kind: ref.kind });
+  }
+  return { text: prefix + text, agentMentions, capabilityMentions, mentions: [] };
 }
 
 interface ChatDraft {
@@ -22,12 +29,20 @@ interface ChatDraft {
   attachments: Attachment[];
   mentions: string[];
   agentMentions: DraftAgentMention[];
+  capabilityMentions: DraftCapabilityMention[];
   quote?: Message;
   replyTo?: string;
   publishTask: boolean;
 }
 
-const emptyDraft: ChatDraft = { text: '', attachments: [], mentions: [], agentMentions: [], publishTask: false };
+const emptyDraft: ChatDraft = {
+  text: '',
+  attachments: [],
+  mentions: [],
+  agentMentions: [],
+  capabilityMentions: [],
+  publishTask: false,
+};
 
 // One entry per conversation for the lifetime of the open window.
 export class ChatDraftEntry {

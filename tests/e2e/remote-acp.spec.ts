@@ -6,7 +6,14 @@ import { mkdtemp, readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { launchTestElectron } from './launch-electron';
+import { Store } from '../../src/main/store';
 import type { TerminalRecord } from '../../src/shared/workbench';
+
+function prepareProfile(data: string) {
+  const store = new Store(data);
+  store.mutate(state => { state.settings.learning = { accepted: true }; });
+  store.close();
+}
 
 test('remote ACP connects from its own group, runs a tool once and restores by id', async () => {
   const projectRoot = await mkdtemp(join(tmpdir(), 'YiSpace remote project '));
@@ -14,6 +21,7 @@ test('remote ACP connects from its own group, runs a tool once and restores by i
   execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base', '--allow-empty'], { cwd: projectRoot });
   const workspace = projectRoot + '-1';
   const data = await mkdtemp(join(tmpdir(), 'YiSpace remote data '));
+  prepareProfile(data);
   let key = randomUUID();
   const serverSessions: string[] = [];
   let writes = 0, connections = 0, offline = false;
@@ -23,6 +31,11 @@ test('remote ACP connects from its own group, runs a tool once and restores by i
   const openedModels: string[] = [];
   const openedPaths: string[] = [];
   const selectedModels: string[] = [];
+  const selectedLevels: string[] = [];
+  let confirmLevel!: () => void;
+  const levelGate = new Promise<void>(resolve => { confirmLevel = resolve; });
+  const levels = (value: string) => [{ id: 'thinking_level', type: 'select', currentValue: value,
+    options: ['low', 'medium', 'high'].map(level => ({ value: level, name: level })) }];
   const server = createServer(async (req, res) => {
     if (req.headers.authorization !== 'Bearer ' + key) {
       res.writeHead(401);
@@ -46,6 +59,7 @@ test('remote ACP connects from its own group, runs a tool once and restores by i
           historyStorage: 'client',
           currentModelId: body.modelId,
           models: [{ id: 'gemini-4-neon' }],
+          configOptions: sessionsPath.startsWith('/new/') ? levels('low') : undefined,
         }),
       );
     }
@@ -54,6 +68,11 @@ test('remote ACP connects from its own group, runs a tool once and restores by i
     if (req.url === sessionsPath + '/' + sessionId + '/model') {
       selectedModels.push(body.modelId);
       return res.end(JSON.stringify({ currentModelId: body.modelId, models: [] }));
+    }
+    if (req.url === sessionsPath + '/' + sessionId + '/config') {
+      selectedLevels.push(body.value);
+      await levelGate;
+      return res.end(JSON.stringify({ currentModelId: openedModels.at(-1), models: [], configOptions: levels(body.value) }));
     }
     if (req.url === sessionsPath + '/' + sessionId + '/turn') {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -111,7 +130,7 @@ test('remote ACP connects from its own group, runs a tool once and restores by i
     await form.getByRole('button', { name: '创建项目' }).click();
     await page.getByTitle('新增或恢复会话').click();
     await form.getByRole('button', { name: 'Worktree', exact: true }).click();
-    await page.getByRole('dialog', { name: /新增会话/ }).getByRole('group', { name: '远程模式', exact: true }).getByRole('button').click();
+    await page.getByRole('dialog', { name: /新增会话/ }).getByRole('group', { name: '远程模式', exact: true }).getByRole('button', { name: /Antigravity/ }).click();
     await page.getByRole('dialog', { name: /新增会话/ }).getByRole('button', { name: '启动', exact: true }).click();
     await expect(form.getByLabel('完整请求路径', {exact:true})).toHaveValue('https://yxai.chat/acp/api/sessions');
     await expect(form.getByLabel('完整请求路径', {exact:true})).toBeDisabled();
@@ -166,6 +185,8 @@ test('remote ACP connects from its own group, runs a tool once and restores by i
         : previousFetch(input, init);
     });
     await modelButton.click();
+    await expect(catalog.getByRole('button')).toHaveText(['gemini-4-neon-acp']);
+    await page.evaluate(() => window.yispace.call('provider.models', {baseUrl:'https://yxai.chat/v1',force:true}));
     await expect(catalog.getByRole('button')).toHaveText([
       'gemini-4-carbon-acp', 'gemini-4-neon-acp', 'gemini-4-hydrogen-acp',
     ]);
@@ -198,11 +219,24 @@ test('remote ACP connects from its own group, runs a tool once and restores by i
     await expect(
       page.evaluate((id) => window.yispace.call('terminal.switch', { id, mode: 'terminal' }), record.id),
     ).rejects.toThrow('远程');
-    await page.evaluate(
-      (id) => window.yispace.call('terminal.acp.send', { id, text: '写入测试' }),
-      record.id,
-    );
+    const effort = page.getByRole('button', { name: /^思考强度，/ });
+    await effort.click();
+    const slider = page.getByRole('slider', { name: '思考强度' });
+    await slider.press('End');
+    await expect.poll(() => selectedLevels).toEqual(['high']);
+    await slider.press('Home');
+    await slider.press('ArrowRight');
+    await page.keyboard.press('Escape');
+    await expect(effort).toContainText('medium');
+    await expect(modelButton).toBeEnabled();
+    const composer = page.getByLabel('ACP 编程指令');
+    await composer.fill('写入测试');
+    await composer.press('Enter');
+    expect(selectedLevels).toEqual(['high']);
+    expect(writes).toBe(0);
+    confirmLevel();
     await expect(page.getByText('本地工具已完成', { exact: true })).toBeVisible();
+    expect(selectedLevels).toEqual(['high', 'medium']);
     expect(await readFile(join(workspace, 'note.txt'), 'utf8')).toBe('工作区文件');
     expect(writes).toBe(1);
     await app.close();
@@ -220,6 +254,7 @@ test('remote ACP connects from its own group, runs a tool once and restores by i
     expect(historySent).toContain('本地工具已完成');
     expect(writes).toBe(1);
     expect(connections).toBe(3);
+    expect(selectedLevels.at(-1)).toBe('medium');
     expect(openedModels.at(-1)).toBe('gemini-4-hydrogen-acp');
     expect(openedPaths.at(-1)).toBe('/new/acp/api/sessions');
     const exportPath = join(data, '对话.md');
@@ -267,6 +302,7 @@ test('remote ACP connects from its own group, runs a tool once and restores by i
 
 test('remote ACP can use the current YiXin key without copying it into the session', async () => {
   const data = await mkdtemp(join(tmpdir(), 'YiSpace key selection '));
+  prepareProfile(data);
   const env = { ...process.env, YISPACE_DATA_DIR: data } as Record<string, string>;
   delete env.ELECTRON_RUN_AS_NODE;
   const executablePath = process.env.YISPACE_TEST_EXECUTABLE;
@@ -290,7 +326,7 @@ test('remote ACP can use the current YiXin key without copying it into the sessi
     await page.getByTitle('终端与桌面端', {exact:true}).click();
     await page.evaluate(workspace => window.yispace.call('terminal.project.create', { name:'测试项目', workspace }), data);
     await page.getByTitle('新增或恢复会话').click();
-    await page.getByRole('dialog', { name: /新增会话/ }).getByRole('group', { name: '远程模式', exact: true }).getByRole('button').click();
+    await page.getByRole('dialog', { name: /新增会话/ }).getByRole('group', { name: '远程模式', exact: true }).getByRole('button', { name: /Antigravity/ }).click();
     await page.getByRole('dialog', { name: /新增会话/ }).getByRole('button', { name: '启动', exact: true }).click();
     const form = page.getByRole('dialog');
     const useKey = form.getByRole('button', {name:'使用意心 Ai 密钥'});

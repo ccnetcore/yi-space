@@ -30,6 +30,9 @@ const request = z
       'upload',
       'download',
       'drag',
+      'stat',
+      'usage',
+      'chmod',
     ]),
     destination: remotePath.optional(),
     text: z.string().max(2097152).optional(),
@@ -40,6 +43,7 @@ const request = z
     listingId: z.string().uuid().optional(),
     paths: z.array(z.string().refine(isAbsolute)).min(1).optional(),
     directory: z.boolean().optional(),
+    mode: z.number().int().min(0).max(0o7777).optional(),
   })
   .strict();
 const staged = new Map<string, { folder: string; file: string }>();
@@ -56,7 +60,7 @@ export function disposeSshDrags() {
 }
 
 export async function sshFiles(store: Store, window: BrowserWindow, icon: NativeImage, raw: unknown) {
-  const { id, action, path, destination, paths, directory, revision, listingId, text } = request.parse(raw);
+  const { id, action, path, destination, paths, directory, revision, listingId, text, mode } = request.parse(raw);
   const record = store.state.terminals.find((item) => item.id === id && !item.archivedAt);
   if (record?.target?.kind !== 'ssh') throw new Error('请选择 SSH 会话');
   const server = findServer(store, record.target.serverId);
@@ -142,5 +146,5 @@ export async function sshFiles(store: Store, window: BrowserWindow, icon: Native
       if (!dragFolders.has(stage)) await rm(stage, { recursive: true, force: true });
     }
   }
-  return sshRequest(connection, { action, path, destination, text, revision });
+  return sshRequest(connection, { action, path, destination, text, revision, mode });
 }

@@ -4,13 +4,15 @@ import remarkGfm from 'remark-gfm';
 import { expect, it } from 'vitest';
 import { CopyableCode } from '../src/renderer/copy-button';
 import { MessageMarkdown } from '../src/renderer/message-markdown';
+import type { InlineCapability } from '../src/shared/capabilities';
 import type { InlineMention } from '../src/shared/mentions';
 
-function render(children: string, inlineMentions?: InlineMention[]) {
+function render(children: string, inlineMentions?: InlineMention[], inlineCapabilities?: InlineCapability[]) {
   return renderToStaticMarkup(
     createElement(MessageMarkdown, {
       children,
       inlineMentions,
+      inlineCapabilities,
       remarkPlugins: [remarkGfm],
       components: { pre: CopyableCode },
     }),
@@ -112,4 +114,21 @@ it('bounds recursive expansion and isolates macros between formulas', () => {
   expect(html).toContain(String.raw`$\custom$`);
   expect(html).toContain('2xy</annotation>');
   expect(html.match(/class="katex"/g)).toHaveLength(2);
+});
+
+it('renders multiple inline $capabilities without triggering inline math while preserving real formulas and @mentions', () => {
+  const text = '用 $skill-a 和 $GitLab MCP 请 @小明 计算 $x^2$';
+  const html = render(
+    text,
+    [{ id: 'agent', label: '@小明', start: text.indexOf('@小明') }],
+    [
+      { id: 'c1', label: '$skill-a', start: text.indexOf('$skill-a'), kind: 'skill' },
+      { id: 'c2', label: '$GitLab MCP', start: text.indexOf('$GitLab MCP'), kind: 'mcp' },
+    ],
+  );
+  expect(html).toContain('class="chat-inline-capability is-skill" data-capability-id="c1">$skill-a</mark>');
+  expect(html).toContain('class="chat-inline-capability is-mcp" data-capability-id="c2">$GitLab MCP</mark>');
+  expect(html).toContain('class="chat-inline-mention" data-member-id="agent">@小明</mark>');
+  expect(html.match(/class="katex"/g)).toHaveLength(1);
+  expect(html).toContain('x^2</annotation>');
 });

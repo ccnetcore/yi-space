@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { availablePlugin, gitlabAccessLabel, isBuiltinMcp } from '../shared/plugins';
 import { engineIds } from '../shared/work-engines';
 import { DEFAULT_REMOTE_PERMISSION } from '../shared/workbench';
-import type { CapabilityContext } from '../shared/capabilities';
+import type { CapabilityContext, InlineCapability } from '../shared/capabilities';
 import type { Settings } from '../shared/types';
 import type { Store } from './store';
 import type { Plugins } from './plugins/manager';
@@ -24,6 +24,12 @@ import {
 } from './native-catalog';
 
 export const capabilityIds = z.array(z.string().min(1).max(128)).max(12).optional();
+export const inlineCapabilities = z.array(z.object({
+  id: z.string().min(1).max(128),
+  start: z.number().int().nonnegative(),
+  label: z.string().startsWith('$').max(160),
+  kind: z.enum(['extension', 'skill', 'mcp', 'ssh']).optional(),
+}).strict()).max(120).optional();
 const contextSchema = z.union([
   z.object({ terminalId: z.string(), restoreIds: capabilityIds }),
   z.object({ conversationId: z.string(), restoreIds: capabilityIds }),
@@ -149,6 +155,31 @@ export class Capabilities {
     if (!ids?.length) return;
     const items = this.selected(context, ids);
     return items.map((item) => item.name);
+  }
+  async authorizeInline(
+    context: CapabilityContext,
+    text: string,
+    ids?: string[],
+    inline?: InlineCapability[],
+  ): Promise<{ capabilityNames?: string[]; inlineCapabilities?: InlineCapability[] }> {
+    if (!ids?.length) {
+      if (inline?.length) throw new Error('插件已变更，请重新选择');
+      return {};
+    }
+    const items = this.selected(context, ids);
+    const byId = new Map(items.map((item) => [item.id, item]));
+    let normalized: InlineCapability[] | undefined;
+    if (inline?.length) {
+      let end = 0;
+      normalized = inline.map((ref) => {
+        const item = byId.get(ref.id);
+        if (!item || ref.label !== '$' + item.name || ref.start < end || !text.startsWith(ref.label, ref.start))
+          throw new Error('插件引用与正文位置不符，请重新选择插件');
+        end = ref.start + ref.label.length;
+        return { id: item.id, start: ref.start, label: ref.label, kind: item.kind };
+      });
+    }
+    return { capabilityNames: items.map((item) => item.name), inlineCapabilities: normalized };
   }
   resolve(context: CapabilityContext, ids: string[], agent: string, model: string, runWorkspace?: string) {
     const { chat, terminal, workspace, remote } = this.context(context);

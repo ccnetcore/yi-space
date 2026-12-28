@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Activity,
   ArrowUp,
   ArrowRight,
   Archive,
@@ -15,6 +16,7 @@ import {
   FolderOpen,
   FolderPlus,
   FolderUp,
+  Info,
   LoaderCircle,
   MoreHorizontal,
   Pencil,
@@ -24,8 +26,10 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { SshEntry, SshFileRequest, SshFileResult, SshListing, SshText } from '../shared/ssh-files';
+import type { SshEntry, SshFileRequest, SshFileResult, SshFileStat, SshListing, SshText } from '../shared/ssh-files';
 import { fileSize } from './file-card';
+import { SshFileProperties } from './ssh-file-properties';
+import { SshMonitor } from './ssh-monitor';
 import { IconButton, Modal } from './ui';
 import { WorkspaceFileIcon } from './workspace-file-icon';
 import './ssh-files.css';
@@ -42,11 +46,24 @@ const labels = {
 };
 type Edit = { action: keyof typeof labels; path: string; value: string; revision?: string };
 type Operation = Omit<SshFileRequest, 'id'>;
+type SshPanelTab = 'files' | 'monitor';
 const archive = /\.(zip|tar\.gz|tgz|tar)$/i;
 const joinPath = (base: string, name: string) => (base === '/' ? '' : base) + '/' + name;
 const parent = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/';
 
-export function SshFiles({ id, width }: { id: string; width: number }) {
+export function SshFiles({
+  id,
+  width,
+  visible = true,
+  offline = false,
+}: {
+  id: string;
+  width: number;
+  visible?: boolean;
+  offline?: boolean;
+}) {
+  const [tab, setTab] = useState<SshPanelTab>('files');
+  const [monitorRefresh, setMonitorRefresh] = useState(0);
   const [listing, setListing] = useState<SshListing>({ path: '/', entries: [] });
   const [address, setAddress] = useState('/');
   const [query, setQuery] = useState('');
@@ -56,6 +73,7 @@ export function SshFiles({ id, width }: { id: string; width: number }) {
   const [drop, setDrop] = useState('');
   const [menu, setMenu] = useState<{ entry: SshEntry; left: number; top: number }>();
   const [edit, setEdit] = useState<Edit>();
+  const [properties, setProperties] = useState<SshFileStat>();
   const [install, setInstall] = useState<SshFileResult>();
   const menuRef = useRef<HTMLDivElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
@@ -123,6 +141,12 @@ export function SshFiles({ id, width }: { id: string; width: number }) {
       setEdit({ action: 'write', path: target, value: result.text, revision: result.revision });
     });
   }
+  function openProperties(target: string) {
+    void run('读取属性…', async () => {
+      const stat = await call<SshFileStat>({ action: 'stat', path: target });
+      setProperties(stat);
+    });
+  }
   function prompt(action: Edit['action'], entry?: SshEntry) {
     const name = entry?.name ?? '';
     let initial =
@@ -188,11 +212,11 @@ export function SshFiles({ id, width }: { id: string; width: number }) {
     (event.target as HTMLElement).closest<HTMLElement>('[data-ssh-folder]')?.dataset.sshFolder || path;
   return (
     <aside
-      className={'terminal-tree ssh-files' + (drop ? ' is-dropping' : '')}
+      className={'terminal-tree ssh-files' + (tab === 'files' && drop ? ' is-dropping' : '')}
       style={{ width }}
       aria-label="SSH 文件管理"
       onDragOver={(event) => {
-        if (!event.dataTransfer.types.includes('Files')) return;
+        if (tab !== 'files' || !event.dataTransfer.types.includes('Files')) return;
         event.preventDefault();
         event.stopPropagation();
         event.dataTransfer.dropEffect = busy ? 'none' : 'copy';
@@ -203,6 +227,7 @@ export function SshFiles({ id, width }: { id: string; width: number }) {
           setDrop('');
       }}
       onDrop={(event) => {
+        if (tab !== 'files') return;
         event.preventDefault();
         event.stopPropagation();
         setDrop('');
@@ -215,129 +240,170 @@ export function SshFiles({ id, width }: { id: string; width: number }) {
       }}
     >
       <header>
-        <strong>
-          <Files size={14} />
-          文件
-        </strong>
-        <div className="ssh-tools">
-          <IconButton title="新建文件" disabled={!!busy} onClick={() => prompt('create')}>
-            <FilePlus2 size={15} />
-          </IconButton>
-          <IconButton title="新建文件夹" disabled={!!busy} onClick={() => prompt('mkdir')}>
-            <FolderPlus size={15} />
-          </IconButton>
-          <IconButton title="上传文件" disabled={!!busy} onClick={() => upload(false)}>
-            <Upload size={15} />
-          </IconButton>
-          <IconButton title="上传文件夹" disabled={!!busy} onClick={() => upload(true)}>
-            <FolderUp size={15} />
-          </IconButton>
-          <IconButton title="刷新目录" disabled={!!busy} onClick={() => go(path)}>
-            <RefreshCw size={14} />
-          </IconButton>
-        </div>
-      </header>
-      <form
-        className="ssh-address"
-        onSubmit={(event) => {
-          event.preventDefault();
-          go(address);
-        }}
-      >
-        <IconButton title="上级目录" disabled={!!busy || path === '/'} onClick={() => go(parent(path))}>
-          <ArrowUp size={14} />
-        </IconButton>
-        <label className="workspace-search">
-          <input
-            aria-label="远程目录"
-            value={address}
-            onFocus={(event) => event.target.select()}
-            onChange={(event) => setAddress(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Escape') setAddress(path);
-            }}
-          />
-          <button type="submit" disabled={!!busy} title="前往目录" aria-label="前往目录">
-            <ArrowRight size={14} />
-          </button>
-        </label>
-      </form>
-      <label className="workspace-search">
-        <Search />
-        <input
-          type="search"
-          aria-label="筛选当前目录"
-          placeholder="筛选当前目录"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-        />
-      </label>
-      {error && !edit && (
-        <div className="ssh-file-error" role="alert">
-          {error}
-          <IconButton title="关闭提示" onClick={() => setError('')}>
-            <X size={13} />
-          </IconButton>
-        </div>
-      )}
-      <div className="tree-scroll" ref={scroll} aria-busy={!!busy}>
-        {shown.map((entry) => {
-          const full = joinPath(path, entry.name);
-          return (
-            <div
-              key={full}
-              className={'ssh-file-row' + (drop === full ? ' drop-target' : '')}
-              data-ssh-folder={entry.directory ? full : undefined}
-              onContextMenu={(event) => showMenu(event, entry)}
+        <div className="terminal-file-tabs" role="tablist" aria-label="SSH 面板">
+          {(
+            [
+              ['files', '文件', Files],
+              ['monitor', '监控', Activity],
+            ] as const
+          ).map(([key, label, Icon]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              title={label}
+              aria-label={label}
+              aria-selected={tab === key}
+              onClick={() => {
+                setMenu(undefined);
+                setDrop('');
+                setTab(key);
+              }}
             >
-              <button
-                className="tree-entry"
-                disabled={!!busy}
-                title={`${full}\n${entry.directory ? '文件夹' : fileSize(entry.size)} · ${new Date(entry.modified).toLocaleString()}`}
-                draggable={!entry.link && !busy}
-                onDragStart={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  void apply(
-                    { action: 'drag', path: full, directory: entry.directory, listingId: listingId.current },
-                    '准备拖出，请按住鼠标…',
-                  );
-                }}
-                onClick={() => open(entry)}
-              >
-                {entry.directory ? <ChevronRight size={12} /> : <span className="tree-spacer" />}
-                <WorkspaceFileIcon entry={entry} />
-                <span>
-                  {entry.name}
-                  {entry.link ? ' ↗' : ''}
-                </span>
-              </button>
-              {!entry.directory && <small>{fileSize(entry.size)}</small>}
-              <button
-                className="ssh-more"
-                title="更多操作"
-                aria-label={entry.name + ' 更多操作'}
-                onClick={(event) => showMenu(event, entry)}
-              >
-                <MoreHorizontal size={15} />
-              </button>
-            </div>
-          );
-        })}
-        {!busy && !shown.length && !error && (
-          <small className="muted">{query ? '未找到匹配项' : '空文件夹'}</small>
+              <Icon size={14} />
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+        {tab === 'files' ? (
+          <div className="ssh-tools">
+            <IconButton title="新建文件" disabled={!!busy} onClick={() => prompt('create')}>
+              <FilePlus2 size={15} />
+            </IconButton>
+            <IconButton title="新建文件夹" disabled={!!busy} onClick={() => prompt('mkdir')}>
+              <FolderPlus size={15} />
+            </IconButton>
+            <IconButton title="上传文件" disabled={!!busy} onClick={() => upload(false)}>
+              <Upload size={15} />
+            </IconButton>
+            <IconButton title="上传文件夹" disabled={!!busy} onClick={() => upload(true)}>
+              <FolderUp size={15} />
+            </IconButton>
+            <IconButton title="刷新目录" disabled={!!busy} onClick={() => go(path)}>
+              <RefreshCw size={14} />
+            </IconButton>
+          </div>
+        ) : (
+          <div className="ssh-tools">
+            <IconButton
+              title="刷新监控"
+              disabled={offline}
+              onClick={() => setMonitorRefresh((value) => value + 1)}
+            >
+              <RefreshCw size={14} />
+            </IconButton>
+          </div>
         )}
-      </div>
-      <div className="ssh-file-status" role="status" title={drop || notice || busy || path}>
-        {busy ? (
-          <LoaderCircle className="spin" size={13} />
-        ) : drop ? (
-          <Upload size={13} />
-        ) : notice ? (
-          <Check size={13} />
-        ) : null}
-        <span>{busy || (drop ? '上传到 ' + drop : notice) || `${shown.length} 项 · 拖入上传，拖出下载`}</span>
-      </div>
+      </header>
+      {tab === 'monitor' ? (
+        visible ? (
+          <SshMonitor id={id} offline={offline} refreshToken={monitorRefresh} />
+        ) : null
+      ) : (
+        <>
+          <form
+            className="ssh-address"
+            onSubmit={(event) => {
+              event.preventDefault();
+              go(address);
+            }}
+          >
+            <IconButton title="上级目录" disabled={!!busy || path === '/'} onClick={() => go(parent(path))}>
+              <ArrowUp size={14} />
+            </IconButton>
+            <label className="workspace-search">
+              <input
+                aria-label="远程目录"
+                value={address}
+                onFocus={(event) => event.target.select()}
+                onChange={(event) => setAddress(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') setAddress(path);
+                }}
+              />
+              <button type="submit" disabled={!!busy} title="前往目录" aria-label="前往目录">
+                <ArrowRight size={14} />
+              </button>
+            </label>
+          </form>
+          <label className="workspace-search">
+            <Search />
+            <input
+              type="search"
+              aria-label="筛选当前目录"
+              placeholder="筛选当前目录"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </label>
+          {error && !edit && (
+            <div className="ssh-file-error" role="alert">
+              {error}
+              <IconButton title="关闭提示" onClick={() => setError('')}>
+                <X size={13} />
+              </IconButton>
+            </div>
+          )}
+          <div className="tree-scroll" ref={scroll} aria-busy={!!busy}>
+            {shown.map((entry) => {
+              const full = joinPath(path, entry.name);
+              return (
+                <div
+                  key={full}
+                  className={'ssh-file-row' + (drop === full ? ' drop-target' : '')}
+                  data-ssh-folder={entry.directory ? full : undefined}
+                  onContextMenu={(event) => showMenu(event, entry)}
+                >
+                  <button
+                    className="tree-entry"
+                    disabled={!!busy}
+                    title={`${full}\n${entry.directory ? '文件夹' : fileSize(entry.size)} · ${new Date(entry.modified).toLocaleString()}`}
+                    draggable={!entry.link && !busy}
+                    onDragStart={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      void apply(
+                        { action: 'drag', path: full, directory: entry.directory, listingId: listingId.current },
+                        '准备拖出，请按住鼠标…',
+                      );
+                    }}
+                    onClick={() => open(entry)}
+                  >
+                    {entry.directory ? <ChevronRight size={12} /> : <span className="tree-spacer" />}
+                    <WorkspaceFileIcon entry={entry} />
+                    <span>
+                      {entry.name}
+                      {entry.link ? ' ↗' : ''}
+                    </span>
+                  </button>
+                  {!entry.directory && <small>{fileSize(entry.size)}</small>}
+                  <button
+                    className="ssh-more"
+                    title="更多操作"
+                    aria-label={entry.name + ' 更多操作'}
+                    onClick={(event) => showMenu(event, entry)}
+                  >
+                    <MoreHorizontal size={15} />
+                  </button>
+                </div>
+              );
+            })}
+            {!busy && !shown.length && !error && (
+              <small className="muted">{query ? '未找到匹配项' : '空文件夹'}</small>
+            )}
+          </div>
+          <div className="ssh-file-status" role="status" title={drop || notice || busy || path}>
+            {busy ? (
+              <LoaderCircle className="spin" size={13} />
+            ) : drop ? (
+              <Upload size={13} />
+            ) : notice ? (
+              <Check size={13} />
+            ) : null}
+            <span>{busy || (drop ? '上传到 ' + drop : notice) || `${shown.length} 项 · 拖入上传，拖出下载`}</span>
+          </div>
+        </>
+      )}
       {menu &&
         createPortal(
           <div
@@ -392,6 +458,10 @@ export function SshFiles({ id, width }: { id: string; width: number }) {
                 解压到…
               </button>
             )}
+            <button onClick={() => openProperties(menuPath)}>
+              <Info size={15} />
+              属性
+            </button>
             <button className="danger" onClick={() => prompt('delete', menu.entry)}>
               <Trash2 size={15} />
               删除
@@ -399,6 +469,18 @@ export function SshFiles({ id, width }: { id: string; width: number }) {
           </div>,
           document.body,
         )}
+      {properties && (
+        <SshFileProperties
+          stat={properties}
+          call={call}
+          onClose={() => setProperties(undefined)}
+          onUpdated={(next) => {
+            setProperties(next);
+            setNotice(`已更新权限为 ${next.octal}`);
+            void load(path).catch(() => {});
+          }}
+        />
+      )}
       {edit &&
         createPortal(
           <Modal title={labels[edit.action]} wide={edit.action === 'write'} onClose={closeEdit}>

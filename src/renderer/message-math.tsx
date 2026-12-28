@@ -16,7 +16,7 @@ function startsInlineMath(source: string) {
   return !/^\d[\d,.]*(?:\s*[，。；、\p{Script=Han}]|\s+(?:and|or|to|usd)\b)/iu.test(value);
 }
 
-function literalDollars(this: Processor, source: string) {
+function literalDollars(this: Processor, source: string, skipOffsets?: ReadonlySet<number>) {
   const extensions = (this.data().micromarkExtensions ??= []);
   extensions.push({
     text: {
@@ -24,7 +24,9 @@ function literalDollars(this: Processor, source: string) {
         tokenize(effects, ok, nok) {
           const start = this.now().offset;
           return (code) => {
-            if (source[start + 1] === '$' || startsInlineMath(source.slice(start))) return nok(code);
+            if (!skipOffsets?.has(start) && (source[start + 1] === '$' || startsInlineMath(source.slice(start)))) {
+              return nok(code);
+            }
             effects.enter('data');
             effects.consume(code);
             effects.exit('data');
@@ -69,7 +71,7 @@ function MessageMath({
   );
 }
 
-export function withMessageMath(options: Options): Options {
+export function withMessageMath(options: Options, literalDollarOffsets?: ReadonlySet<number>): Options {
   const source = options.children ?? '';
   if (!source.includes('$')) return options;
 
@@ -88,7 +90,7 @@ export function withMessageMath(options: Options): Options {
 
   return {
     ...options,
-    remarkPlugins: [...(options.remarkPlugins ?? []), remarkMath, [literalDollars, source]],
+    remarkPlugins: [...(options.remarkPlugins ?? []), remarkMath, [literalDollars, source, literalDollarOffsets]],
     remarkRehypeOptions: {
       ...options.remarkRehypeOptions,
       handlers: { ...options.remarkRehypeOptions?.handlers, math: mathElement, inlineMath: mathElement },

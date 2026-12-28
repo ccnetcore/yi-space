@@ -194,8 +194,24 @@ test('profile updates, sanitization and deletion never store passwords or key co
   expect(store.state.settings.sshServers).toEqual([]);
   expect(() => shellLaunch(store, { kind: 'ssh', serverId: saved.id })).toThrow('已删除');
   expect((await discoverSsh()).keys).toContain(data.identity);
-  for (const method of ['ssh.discover', 'ssh.save', 'ssh.delete', 'ssh.test'])
+  for (const method of ['ssh.discover', 'ssh.save', 'ssh.delete', 'ssh.test', 'ssh.setIdleTimeout'])
     expect(remoteCallDenial(method, {})).toBeTruthy();
+});
+
+test('idle timeout is a global setting independent of SSH profiles', async () => {
+  await sshCall(store, 'ssh.setIdleTimeout', 45);
+  const saved = (await sshCall(store, 'ssh.save', data)) as SshServer;
+  expect(store.state.settings.sshIdleTimeoutMinutes).toBe(45);
+  expect(cleanSshServers([{ ...saved, idleTimeoutMinutes: 10 }])).toEqual([saved]);
+  await expect(sshCall(store, 'ssh.save', { ...saved, idleTimeoutMinutes: 10 })).rejects.toThrow();
+  for (const minutes of [1, 10080, 0]) {
+    await sshCall(store, 'ssh.setIdleTimeout', minutes);
+    expect(store.state.settings.sshIdleTimeoutMinutes).toBe(minutes);
+    expect(store.state.settings.sshServers).toEqual([saved]);
+  }
+  for (const minutes of [-1, 1.5, 10081, '0'])
+    await expect(sshCall(store, 'ssh.setIdleTimeout', minutes)).rejects.toThrow('空闲时长');
+  expect(store.state.settings.sshIdleTimeoutMinutes).toBe(0);
 });
 
 test('rejects options, invalid destinations, traversal, public keys and nonexistent identities', () => {
@@ -223,6 +239,8 @@ test('probe, PTY and remote ACP share strict public-key authentication and safe 
   const acp = await sshAcpLaunch(server, { engine: 'codex' } as TerminalRecord);
   expect(shell.args[0]).toBe('-tt');
   expect(acp.args[0]).toBe('-T');
+  for (const args of [shell.args, acp.args])
+    expect(args).toEqual(expect.arrayContaining(['ServerAliveInterval=30', 'ServerAliveCountMax=3']));
   expect(acp.cwd).toBe(server.directory);
   expect(acp.args.at(-1)).toBe("cd '/srv/app'\\''s files' && exec 'codex-acp'");
   for (const args of [shell.args, acp.args, ...vi.mocked(runFile).mock.calls.map((call) => call[1])]) {

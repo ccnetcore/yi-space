@@ -228,6 +228,70 @@ export const LEARNING_TASKS: readonly LearningTask[] = [
   },
 ] as const;
 
+export const LEARNING_PRIZE_COUPON_VALID_DAYS = 7;
+export const LEARNING_PRIZE_COUPON_VALID_MS =
+  LEARNING_PRIZE_COUPON_VALID_DAYS * 24 * 60 * 60 * 1000;
+const COUPON_RANDOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export interface LearningPrizeCoupon {
+  code: string;
+  issuedAt: number;
+  expiresAt: number;
+}
+
+function pad2(value: number): string {
+  return String(value).padStart(2, '0');
+}
+
+/**
+ * Generates a 16-character coupon code embedding the local issue time down to the minute:
+ * `YS` (2) + `YYMMDDHHmm` (10) + 4 random unambiguous uppercase alphanumeric characters.
+ */
+export function generateLearningPrizeCoupon(
+  now = Date.now(),
+  random: () => number = Math.random,
+): LearningPrizeCoupon {
+  const date = new Date(now);
+  const minuteStamp =
+    String(date.getFullYear()).slice(-2) +
+    pad2(date.getMonth() + 1) +
+    pad2(date.getDate()) +
+    pad2(date.getHours()) +
+    pad2(date.getMinutes());
+  let suffix = '';
+  for (let i = 0; i < 4; i += 1) {
+    const raw = Math.floor(Math.max(0, Math.min(0.999999999, random())) * COUPON_RANDOM_ALPHABET.length);
+    suffix += COUPON_RANDOM_ALPHABET[raw];
+  }
+  return {
+    code: `YS${minuteStamp}${suffix}`,
+    issuedAt: now,
+    expiresAt: now + LEARNING_PRIZE_COUPON_VALID_MS,
+  };
+}
+
+export function formatLearningCouponTime(timestamp: number): string {
+  const date = new Date(timestamp);
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+function clonePrizeCoupon(coupon?: LearningPrizeCoupon): LearningPrizeCoupon | undefined {
+  if (
+    !coupon ||
+    typeof coupon.code !== 'string' ||
+    !coupon.code.trim() ||
+    typeof coupon.issuedAt !== 'number' ||
+    typeof coupon.expiresAt !== 'number'
+  ) {
+    return undefined;
+  }
+  return {
+    code: coupon.code,
+    issuedAt: coupon.issuedAt,
+    expiresAt: coupon.expiresAt,
+  };
+}
+
 export interface LearningState {
   accepted?: boolean;
   selectedTaskCode?: string;
@@ -235,6 +299,7 @@ export interface LearningState {
   completedTasks?: Record<string, number>;
   retryingTasks?: string[];
   prizeViewed?: boolean;
+  prizeCoupon?: LearningPrizeCoupon;
 }
 
 export type LearningUpdateAction =
@@ -279,6 +344,7 @@ export function applyLearningUpdate(
     completedTasks: { ...(current?.completedTasks ?? {}) },
     retryingTasks: [...(current?.retryingTasks ?? [])],
     prizeViewed: current?.prizeViewed ?? false,
+    prizeCoupon: clonePrizeCoupon(current?.prizeCoupon),
   };
 
   if (action.type === 'accept') {
@@ -296,6 +362,10 @@ export function applyLearningUpdate(
 
   if (action.type === 'viewPrize') {
     state.prizeViewed = true;
+    const allCompletedNow = LEARNING_TASKS.every((task) => Boolean(state.completedTasks![task.code]));
+    if (allCompletedNow && !state.prizeCoupon) {
+      state.prizeCoupon = generateLearningPrizeCoupon(now);
+    }
     return { learning: state, newlyCompletedCodes: [], allJustCompleted: false };
   }
 
@@ -353,6 +423,9 @@ export function applyLearningUpdate(
 
   const allCompletedNow = LEARNING_TASKS.every((task) => Boolean(state.completedTasks![task.code]));
   const allJustCompleted = newlyCompletedCodes.length > 0 && allCompletedNow;
+  if (allCompletedNow && !state.prizeCoupon) {
+    state.prizeCoupon = generateLearningPrizeCoupon(now);
+  }
 
   return {
     learning: state,

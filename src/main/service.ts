@@ -54,7 +54,7 @@ import {
 import { ConnectionManager } from './connections/manager';
 import { Plugins } from './plugins/manager';
 import { LOCALE_CODES } from '../shared/i18n';
-import { Capabilities, capabilityIds } from './capabilities';
+import { Capabilities, capabilityIds, inlineCapabilities } from './capabilities';
 import { sshCall } from './ssh';
 import { QQMail } from './plugins/qq-mail';
 import { TencentDocs } from './plugins/tencent-docs';
@@ -1191,6 +1191,7 @@ export class Service {
         const p = z
           .object({
             capabilityIds,
+            inlineCapabilities,
             conversationId: ID,
             text: z.string().max(64000),
             attachments: z.array(ID).max(10).optional(),
@@ -1205,9 +1206,14 @@ export class Service {
           })
           .strict()
           .parse(raw);
-        const capabilityNames=await this.capabilities.authorize({conversationId:p.conversationId},p.capabilityIds);
+        const { capabilityNames, inlineCapabilities: validatedCapabilities } = await this.capabilities.authorizeInline(
+          { conversationId: p.conversationId },
+          p.text,
+          p.capabilityIds,
+          p.inlineCapabilities,
+        );
         await this.prepareConversationAttachments(p.conversationId, p.attachments);
-        return this.scheduler.send({...p,capabilityNames});
+        return this.scheduler.send({ ...p, capabilityNames, inlineCapabilities: validatedCapabilities });
       }
       case 'run.stop': {
         const p = z
@@ -1587,6 +1593,7 @@ export class Service {
           s.settings.onboarded = false;
           delete s.settings.terminalTabs;
           delete s.settings.sshServers;
+          delete s.settings.sshIdleTimeoutMinutes;
           delete s.settings.gitProjectGroups;
           delete s.settings.learning;
           s.settings.notifications = { ...DEFAULT_NOTIFICATION_SETTINGS };

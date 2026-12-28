@@ -16,6 +16,7 @@ function client(stream: SFTPStream) {
   return {
     lstat,
     stat: promisify(stream.stat.bind(stream)),
+    readlink: promisify(stream.readlink.bind(stream)),
     realpath: promisify(stream.realpath.bind(stream)),
     readdir: promisify(stream.readdir.bind(stream)),
     mkdir: promisify(stream.mkdir.bind(stream)),

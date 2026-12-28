@@ -9,7 +9,71 @@ import { AcpTaskService } from '../src/main/acp-tasks';
 import { AcpTaskMcp } from '../src/main/acp-task-mcp';
 import type { AcpSnapshot, TerminalRecord } from '../src/shared/workbench';
 import { acpInputText, parseAcpInput, type AcpTask } from '../src/shared/acp-tasks';
-import { editDraftText, replaceDraftRange, resolveDraftAgent, splitDraftMentions } from '../src/renderer/acp-draft-mentions';
+import {
+  detectCapabilityTrigger,
+  detectMentionTrigger,
+  editDraftText,
+  insertedRange,
+  replaceDraftRange,
+  resolveDraftAgent,
+  splitDraftMentions,
+} from '../src/renderer/acp-draft-mentions';
+import { missingCapabilityNames } from '../src/shared/capabilities';
+
+it('triggers @ and $ after digits and stays closed after Escape dismissal', () => {
+  const empty = new Set<number>();
+  // Preceded by digits / CJK
+  expect(detectMentionTrigger('1@', 2, '@', undefined, empty, undefined, true)).toEqual({ start: 1, end: 2, query: '' });
+  expect(detectMentionTrigger('123@审', 5, '审', 3, empty, undefined, true)).toEqual({ start: 3, end: 5, query: '审' });
+  expect(detectMentionTrigger('步骤1＠', 4, '＠', undefined, empty, undefined, false)).toEqual({ start: 3, end: 4, query: '' });
+  expect(detectCapabilityTrigger('1$', 2, '$', undefined, empty)).toEqual({ start: 1, end: 2, query: '' });
+  expect(detectCapabilityTrigger('步骤1$sk', 6, 'sk', 3, empty)).toEqual({ start: 3, end: 6, query: 'sk' });
+  // After Escape (activeStart is undefined), typing more characters or backspacing does NOT reopen
+  expect(detectMentionTrigger('@a', 2, 'a', undefined, empty, undefined, true)).toBeUndefined();
+  expect(detectMentionTrigger('@', 1, '', undefined, empty, undefined, true)).toBeUndefined();
+  expect(detectMentionTrigger('@a', 2, 'a', undefined, empty, undefined, false)).toBeUndefined();
+  expect(detectCapabilityTrigger('$a', 2, 'a', undefined, empty)).toBeUndefined();
+  expect(detectCapabilityTrigger('$', 1, '', undefined, empty)).toBeUndefined();
+  // Typing a new trigger after a dismissed one opens at the new position
+  expect(detectMentionTrigger('@foo @', 6, '@', undefined, empty, undefined, true)).toEqual({ start: 5, end: 6, query: '' });
+  expect(detectCapabilityTrigger('$foo $', 6, '$', undefined, empty)).toEqual({ start: 5, end: 6, query: '' });
+  // Standalone @ followed by space closes immediately; $$ math closes immediately
+  expect(detectMentionTrigger('@ ', 2, ' ', 0, empty, () => true, true)).toBeUndefined();
+  expect(detectCapabilityTrigger('$$', 2, '$', 0, empty)).toBeUndefined();
+  // Digit after $ closes when no capability matches, stays open when one matches
+  expect(detectCapabilityTrigger('$100', 4, '0', 0, empty, () => false)).toBeUndefined();
+  expect(detectCapabilityTrigger('$192', 4, '2', 0, empty, (q) => '192.168.1.1'.includes(q))).toEqual({
+    start: 0,
+    end: 4,
+    query: '192',
+  });
+  // Bound offsets do not re-trigger
+  expect(detectCapabilityTrigger('$skill', 6, '$skill', undefined, new Set([0]))).toBeUndefined();
+  expect(insertedRange('1', '1$', 2).inserted).toBe('$');
+  expect(insertedRange('$', '$a', 2).inserted).toBe('a');
+});
+
+it('tracks inline capability mentions alongside @ mentions through edits and pending agent resolution', () => {
+  const text = '@新建 用 $skill-a 复核';
+  const agents = [{ key: 'pending-1', label: '@新建', start: 0 }];
+  const caps = [{ key: 'cap-1', label: '$skill-a', start: 6, kind: 'skill' as const }];
+  const prefixed = editDraftText(text, '请' + text, agents, 1, caps);
+  expect(prefixed.agentMentions[0].start).toBe(1);
+  expect(prefixed.capabilityMentions[0].start).toBe(7);
+  const resolved = resolveDraftAgent(prefixed.text, prefixed.agentMentions, 'pending-1', { id: 'w1', name: 'workspace-1' }, prefixed.capabilityMentions);
+  expect(resolved.text).toBe('请@workspace-1 用 $skill-a 复核');
+  expect(resolved.capabilityMentions[0].start).toBe(resolved.text.indexOf('$skill-a'));
+  expect(splitDraftMentions(resolved.text, resolved.agentMentions, resolved.capabilityMentions)).toEqual([
+    { kind: 'text', text: '请' },
+    { kind: 'mention', ref: resolved.agentMentions[0] },
+    { kind: 'text', text: ' 用 ' },
+    { kind: 'capability', ref: resolved.capabilityMentions[0] },
+    { kind: 'text', text: ' 复核' },
+  ]);
+  expect(missingCapabilityNames(['skill-a', 'skill-b'], [{ id: 'cap-1', start: 0, label: '$skill-a', kind: 'skill' }])).toEqual([
+    'skill-b',
+  ]);
+});
 
 it('keeps mention identity at the edited caret, including duplicate names, replacements and repeated targets', () => {
   const text = '先@A，再@A。';

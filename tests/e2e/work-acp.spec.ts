@@ -175,6 +175,7 @@ test('Work checks ACP before switching and keeps one session through both views'
   const store = new Store(data);
   store.mutate((s) => {
     s.settings.onboarded = true;
+    s.settings.learning = { accepted: true };
     s.provider.customModels = ['saved/custom-model', 'test/custom-model', 'second'];
   });
   store.close();

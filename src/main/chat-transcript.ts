@@ -1,5 +1,6 @@
 import { chatTimestamp, isEmptyRuntimeMessage } from '../shared/chat-turns';
 import { userName } from '../shared/conversation';
+import { missingCapabilityNames } from '../shared/capabilities';
 import { missingMentions } from '../shared/mentions';
 import type { AppState, Conversation } from '../shared/types';
 
@@ -27,7 +28,7 @@ export function chatTranscriptMarkdown(state: Readonly<AppState>, conversation: 
     }
     const labels = [
       ...missingMentions(message.text, message.mentions, mentionName, message.inlineMentions).map((id) => '@' + mentionName(id)),
-      ...(message.capabilityNames ?? []).map((name) => '$' + name),
+      ...missingCapabilityNames(message.capabilityNames, message.inlineCapabilities).map((name) => '$' + name),
     ];
     if (labels.length) parts.push(labels.join(' '));
     if (message.text) parts.push(message.text);
