@@ -280,6 +280,8 @@ export class RemoteWorkAcp {
           for await (const { event, data } of readEvents(response.body)) {
             events++;
             if (event === 'error') stage = 'server_event';
+            if (event === 'session_info_update' && typeof data?.title === 'string')
+              update({ sessionUpdate: 'session_info_update', title: data.title });
             if (event === 'message' || event === 'thought')
               update({
                 sessionUpdate: event === 'thought' ? 'agent_thought_chunk' : 'agent_message_chunk',

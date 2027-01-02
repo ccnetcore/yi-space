@@ -8,7 +8,11 @@ function desktopOnly(): never {
   throw new Error('此操作需要 YiSpace 桌面界面，无法在无头主机上执行');
 }
 
-export const app = { getVersion: () => CLIENT_VERSION, isPackaged: false };
+export const app = {
+  getVersion: () => CLIENT_VERSION,
+  isPackaged: false,
+  getAppMetrics: () => [] as { pid: number; type: string; name?: string; cpu?: { percentCPUUsage?: number }; memory?: { workingSetSize?: number; privateBytes?: number } }[],
+};
 export const dialog = {
   showOpenDialog: desktopOnly,
   showSaveDialog: desktopOnly,

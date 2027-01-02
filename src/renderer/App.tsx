@@ -49,7 +49,7 @@ import {
 import { MessageMarkdown as Markdown } from './message-markdown';
 import remarkGfm from 'remark-gfm';
 import type { Agent, Attachment, Conversation, Message, Snapshot, Trace } from '../shared/types';
-import { formatHostAddress, parseYiSpaceDeepLink, type HostContext, type HostManagementSnapshot, type YiSpaceDeepLink } from '../shared/remote-host';
+import { DEFAULT_WEB_ORIGIN, formatHostAddress, parseYiSpaceDeepLink, type HostContext, type HostManagementSnapshot, type YiSpaceDeepLink } from '../shared/remote-host';
 import { HostAvatar } from './host-avatar';
 import { liveStatuses, statusLabels } from '../shared/types';
 import { Avatar, IconButton, Modal, Empty, Badge, TaskResultBadge, AttachmentView, InteractionView, type Act } from './ui';
@@ -74,6 +74,7 @@ import { taskHasWork, taskTree } from '../shared/task-state';
 import { chatTimestamp, chatTurns, groupChatTimeline, isToolProcessMessage } from '../shared/chat-turns';
 import { TurnHistory } from './turn-history';
 import { useChatWindow } from './use-chat-window';
+import { useScopedTraces } from './use-traces';
 import { missingMentions } from '../shared/mentions';
 import { userProfile } from '../shared/profile';
 import { SelfProfile } from './self-profile';
@@ -302,7 +303,7 @@ export function App() {
     try {
       do {
         refreshAgain.current = false;
-        const next = await window.yispace.call<Snapshot>('snapshot');
+        const next = await window.yispace.call<Snapshot>('snapshot', { omitTraces: true });
         setState(next);
         if (next.hostContext) setHostContext(next.hostContext);
       } while (refreshAgain.current);
@@ -681,7 +682,18 @@ export function App() {
                       void act('link.open', USER_CONSOLE_URL);
                     }}
                   >
-                    <ExternalLink size={15} aria-hidden="true" /> 打开意心 AI 用户中心
+                    <ExternalLink size={15} aria-hidden="true" /> {t('app.host.openConsole')}
+                  </button>
+                  <button
+                    type="button"
+                    className="host-switch-action"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowHostMenu(false);
+                      void act('link.open', DEFAULT_WEB_ORIGIN);
+                    }}
+                  >
+                    <ExternalLink size={15} aria-hidden="true" /> {t('app.host.openWebsite')}
                   </button>
                 </div>
               )}
@@ -1533,6 +1545,7 @@ function Chat({
     () => new Map(state.runs.filter((x) => x.conversationId === c.id).map((run) => [run.id, run])),
     [state.runs, c.id],
   );
+  const scopedTraces = useScopedTraces(state, { conversationId: c.id });
   const timeline = useMemo(() => {
     const key = (runId: string, action: string, text: string) => JSON.stringify([runId, action, text]);
     const displayedActions = new Set<string>();
@@ -1545,7 +1558,7 @@ function Chat({
       if (action && conversationRuns.has(interaction.runId))
         displayedActions.add(key(interaction.runId, action.action, action.text));
     }
-    let traces = state.traces.filter(trace =>
+    let traces = scopedTraces.filter(trace =>
       conversationRuns.has(trace.runId) && (trace.kind === 'tool' || trace.kind === 'reasoning'));
     if (c.foldToolCalls) {
       const latestTool = traces.reduce<Trace | undefined>((latest, trace) =>
@@ -1562,7 +1575,7 @@ function Chat({
         order: (trace.afterMessageSeq ?? messages.findLast(m => m.createdAt <= trace.at)?.seq ?? 0) * 2 + 1,
       })),
     ]);
-  }, [turns, messages, conversationRuns, state.traces, state.interactions, c.foldToolCalls]);
+  }, [turns, messages, conversationRuns, scopedTraces, state.interactions, c.foldToolCalls]);
   const history = useChatWindow(timeline, targetId, finishLocate);
   const busy = runs.filter((r) => !['waiting_user', 'stopping', 'queued'].includes(r.status));
   const headerActivity = busy.length
@@ -2058,7 +2071,7 @@ function Chat({
             )}
             {!history.atLatest && <button className="history-page" onClick={() => history.page(1)}>查看更新消息</button>}
             {history.atLatest && runs
-              .filter((run) => needsRunPlaceholder(run, state.messages, state.traces, interactions))
+              .filter((run) => needsRunPlaceholder(run, state.messages, scopedTraces, interactions))
               .map((run) => (
                 <RunActivity
                   key={run.id}

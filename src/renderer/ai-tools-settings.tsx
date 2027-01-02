@@ -10,10 +10,10 @@ import {
 } from 'lucide-react';
 import type { Settings } from '../shared/types';
 import type { AcpEnvironment } from '../shared/workbench';
-import type { ReasoningEffort } from '../shared/reasoning';
 import {
   antigravityInstallUrl,
   engineIds,
+  MAX_ACP_MODEL_ID_LENGTH,
   workEngines,
   workInstallArgs,
   type WorkEngine,
@@ -49,17 +49,122 @@ function cliLabel(engine: WorkEngine) {
   return name.endsWith('CLI') ? name : `${name} CLI`;
 }
 
-export function AiToolsSettings({
-  defaults,
-  onUpdateDefault,
-  onSave,
-  act,
-}: {
-  defaults: Settings['desktopAcpDefaults'];
-  onUpdateDefault: (engine: WorkEngine, value: Partial<{ model: string; reasoningEffort: ReasoningEffort }>) => void;
-  onSave: () => Promise<void> | void;
+type AcpWrite = { value: string | boolean; done: Promise<boolean> };
+const pendingWrites = new Map<string, AcpWrite>();
+
+function useAcpField<Value extends string | boolean>(
+  key: string,
+  saved: Value,
+  persist: (value: Value) => Promise<boolean>,
+) {
+  const [pending, setPending] = useState(() => pendingWrites.get(key));
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (!pending) return;
+    let active = true;
+    void pending.done.then((ok) => {
+      if (!active) return;
+      if (!ok || pending.value === saved) setPending((current) => (current === pending ? undefined : current));
+      if (!ok) setFailed(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, [pending, saved]);
+
+  function update(value: Value) {
+    const previous = pendingWrites.get(key);
+    const done = previous ? previous.done.then(() => persist(value)) : persist(value);
+    const write = { value, done };
+    pendingWrites.set(key, write);
+    setPending(write);
+    setFailed(false);
+    void done.then(() => {
+      if (pendingWrites.get(key) === write) pendingWrites.delete(key);
+    });
+  }
+
+  return { value: (pending?.value ?? saved) as Value, update, failed };
+}
+
+interface AiToolsProps {
+  hostId: string;
+  settings: Pick<Settings, 'acpAutoTitle' | 'desktopAcpDefaults'>;
   act: Act;
-}) {
+}
+
+function EngineDefaults({ hostId, engine, settings, act }: AiToolsProps & { engine: WorkEngine }) {
+  const name = workEngines[engine].name;
+  const defaults = settings.desktopAcpDefaults?.[engine];
+  const model = useAcpField(`${hostId}:${engine}:model`, defaults?.model ?? 'default', (model) =>
+    act('settings.acp.update', { engine, model }),
+  );
+  const effort = useAcpField(
+    `${hostId}:${engine}:effort`,
+    defaults?.reasoningEffort ?? 'default',
+    (reasoningEffort) => act('settings.acp.update', { engine, reasoningEffort }),
+  );
+  const [draft, setDraft] = useState<string>();
+  const timer = useRef<number>(undefined);
+  const commit = useRef<() => void>(undefined);
+  const invalid = draft !== undefined && draft.trim().length > MAX_ACP_MODEL_ID_LENGTH;
+
+  useEffect(() => () => commit.current?.(), []);
+
+  function editModel(raw: string, composing: boolean) {
+    setDraft(raw);
+    window.clearTimeout(timer.current);
+    const next = raw.trim() || 'default';
+    commit.current = () => {
+      window.clearTimeout(timer.current);
+      commit.current = undefined;
+      if (next.length <= MAX_ACP_MODEL_ID_LENGTH && next !== model.value) model.update(next);
+    };
+    if (!composing) timer.current = window.setTimeout(commit.current, 400);
+  }
+
+  return (
+    <div className="ai-tool-defaults">
+      <div className="ai-tool-defaults-grid">
+        <label className="ai-tool-field">
+          <span>默认模型 ID</span>
+          <input
+            aria-label={`${name}默认模型 ID`}
+            aria-invalid={invalid}
+            value={draft ?? model.value}
+            placeholder="default"
+            onChange={(event) => editModel(event.target.value, (event.nativeEvent as InputEvent).isComposing)}
+            onCompositionStart={() => window.clearTimeout(timer.current)}
+            onCompositionEnd={(event) => editModel(event.currentTarget.value, false)}
+            onBlur={() => {
+              commit.current?.();
+              if (!invalid) setDraft(undefined);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.currentTarget.blur();
+            }}
+          />
+          {invalid ? (
+            <small className="ai-tool-part-error" role="alert">模型 ID 不能超过 1024 个字符</small>
+          ) : model.failed && (
+            <small className="ai-tool-part-error" role="alert">保存失败，请重试</small>
+          )}
+        </label>
+        <div className="ai-tool-field">
+          <span>默认思考等级</span>
+          <ReasoningSelect label={`${name}默认思考等级`} value={effort.value} onChange={effort.update} />
+          {effort.failed && <small className="ai-tool-part-error" role="alert">保存失败，请重试</small>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function AiToolsSettings({ hostId, settings, act }: AiToolsProps) {
+  const autoTitle = useAcpField(`${hostId}:autoTitle`, settings.acpAutoTitle ?? true, (acpAutoTitle) =>
+    act('settings.acp.update', { acpAutoTitle }),
+  );
   const [envs, setEnvs] = useState<Partial<Record<WorkEngine, AcpEnvironment>>>({});
   const [checking, setChecking] = useState(true);
   const [checkError, setCheckError] = useState('');
@@ -180,6 +285,27 @@ export function AiToolsSettings({
         </div>
       </div>
 
+      <div className="settings-row">
+        <div className="settings-row-info">
+          <div className="settings-row-label" id="acp-auto-title-label">自动命名 ACP 会话</div>
+          <p className="settings-row-desc" id="acp-auto-title-desc">
+            先用首条消息的前 20 个字命名，收到工具生成的标题后自动更新。手动改名后不再覆盖。
+          </p>
+          {autoTitle.failed && <small className="ai-tool-part-error" role="alert">保存失败，请重试</small>}
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-labelledby="acp-auto-title-label"
+          aria-describedby="acp-auto-title-desc"
+          aria-checked={autoTitle.value}
+          className={`wechat-switch ${autoTitle.value ? 'on' : ''}`}
+          onClick={() => autoTitle.update(!autoTitle.value)}
+        >
+          <span className="wechat-switch-thumb" />
+        </button>
+      </div>
+
       {checkError && (
         <div className="ai-tools-banner error" role="alert">
           <AlertTriangle size={15} aria-hidden="true" />
@@ -206,7 +332,6 @@ export function AiToolsSettings({
         {engineIds.map((engine) => {
           const tool = workEngines[engine];
           const env = envs[engine];
-          const engineDefaults = defaults?.[engine] ?? { model: 'default', reasoningEffort: 'default' as const };
           const isNative = tool.protocol === 'native';
           const isDetectingCard = checking && !env;
           const overallState = isDetectingCard
@@ -478,38 +603,15 @@ export function AiToolsSettings({
                 </div>
               </div>
 
-              <div className="ai-tool-defaults">
-                <div className="ai-tool-defaults-grid">
-                  <label className="ai-tool-field">
-                    <span>默认模型 ID</span>
-                    <input
-                      aria-label={`${tool.name}默认模型 ID`}
-                      value={engineDefaults.model}
-                      onChange={(event) => onUpdateDefault(engine, { model: event.target.value })}
-                      placeholder="default"
-                    />
-                  </label>
-                  <div className="ai-tool-field">
-                    <span>默认思考等级</span>
-                    <ReasoningSelect
-                      label={`${tool.name}默认思考等级`}
-                      value={engineDefaults.reasoningEffort}
-                      onChange={(reasoningEffort) => onUpdateDefault(engine, { reasoningEffort })}
-                    />
-                  </div>
-                </div>
-              </div>
+              <EngineDefaults hostId={hostId} engine={engine} settings={settings} act={act} />
             </section>
           );
         })}
       </div>
 
-      <div className="settings-save-row ai-tools-save-row">
-        <span className="settings-hint-text">默认配置仅用于新建的 ACP 会话，default 表示跟随工具自身默认值</span>
-        <button type="button" className="host-accent-btn" onClick={() => void onSave()}>
-          保存默认配置
-        </button>
-      </div>
+      <span className="settings-hint-text">
+        默认配置自动保存，仅用于新建的 ACP 会话。模型 ID 留空或填写 default 表示跟随工具自身默认值。
+      </span>
     </div>
   );
 }

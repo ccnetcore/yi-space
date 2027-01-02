@@ -56,6 +56,7 @@ import { TerminalConfigPanel } from './terminal-config-panel';
 import { compareListOrder } from '../shared/list-order';
 import { SessionCreator, RemoteConnectionCredentials, RemoteConnectionField, type SessionOptions } from './session-creator';
 import { WorktreeProvider, WorktreeTag } from './worktree-tag';
+import { WorktreeDeleteDialog } from './worktree-delete-dialog';
 import { AcpSetup, AcpWorkspace } from './work-acp';
 import { AcpTasks } from './acp-tasks';
 import { activeAcpTask } from '../shared/acp-tasks';
@@ -170,7 +171,7 @@ function Tree({
               ['tasks', '任务', ListTodo],
             ] as const
           ).filter(([key]) => terminal.target ? key === 'files' || key === 'git'
-            : (key !== 'config' || terminal.engine === 'codex') && (key !== 'tasks' || terminal.mode === 'acp')).map(([key, label, Icon]) => (
+            : (key !== 'config' || !terminal.remoteEndpoint) && (key !== 'tasks' || terminal.mode === 'acp')).map(([key, label, Icon]) => (
             <button
               key={key}
               role="tab"
@@ -207,6 +208,8 @@ function Tree({
           key={terminal.workspace}
           workspace={terminal.workspace}
           terminalId={terminal.id}
+          worktreeSession={state.hostContext?.mode !== 'remote' && !terminal.remoteEndpoint && terminal.target?.kind !== 'ssh' &&
+            state.terminalProjects.some(project => project.id === terminal.projectId && project.workspace !== terminal.workspace)}
           fileModified={fileModified}
           fileChanged={fileChanged}
           revision={revision + saveRevision}
@@ -224,6 +227,7 @@ function Tree({
         <TerminalConfigPanel
           key={terminal.id}
           terminal={terminal}
+          provider={state.provider}
           revision={revision}
           act={act}
           saved={configurationSaved}
@@ -862,11 +866,7 @@ export function TerminalPage({ state, act, active, target, openChat, workspaceFi
   const [name, setName] = useState('');
   const showMenu = (e: React.MouseEvent, record: TerminalRecord) => {
     e.preventDefault();
-    setSessionMenu({
-      record,
-      x: Math.max(4, Math.min(e.clientX, innerWidth - 180)),
-      y: Math.max(4, Math.min(e.clientY, innerHeight - 296)),
-    });
+    setSessionMenu({ record, x: e.clientX, y: e.clientY });
   };
   const [projectForm, setProjectForm] = useState<boolean | TerminalProject>(false);
   const [focusedProject, setFocusedProject] = useState('');
@@ -1121,6 +1121,7 @@ export function TerminalPage({ state, act, active, target, openChat, workspaceFi
   const [confirm, setConfirm] = useState<
     { action: 'stop' | 'delete' | 'archive'; target: TerminalRecord } | { action: 'deleteProject'; target: TerminalProject }
   >();
+  const [worktreeTarget, setWorktreeTarget] = useState<TerminalRecord>();
   const [batch, setBatch] = useState<{ initial?: string; ids: string[] }>();
   const [archiving, setArchiving] = useState(false);
   const startBatchArchive = (initial?: string) => setBatch({ initial, ids: initial ? [initial] : [] });
@@ -1193,7 +1194,8 @@ export function TerminalPage({ state, act, active, target, openChat, workspaceFi
     else setProjectForm(true);
   };
   return (
-    <WorktreeProvider active={active} environment={environment}>
+    <WorktreeProvider active={active} environment={environment}
+      requestDeletion={state.hostContext?.mode === 'remote' ? undefined : setWorktreeTarget}>
     <div ref={workbench} className="workbench terminal-page" hidden={!active}>
       <aside className="workbench-list" style={{ width: list.width }}
         onKeyDown={event => {
@@ -1584,6 +1586,15 @@ export function TerminalPage({ state, act, active, target, openChat, workspaceFi
           }}
         />
       )}
+      {worktreeTarget && <WorktreeDeleteDialog key={worktreeTarget.id} id={worktreeTarget.id}
+        unsaved={documents.filter(doc => doc.owner === worktreeTarget.id && doc.modified).map(doc => doc.label)}
+        onClose={() => setWorktreeTarget(undefined)}
+        onDeleted={() => {
+          drafts.current.delete(worktreeTarget.id);
+          setOpenDocuments(tabs => tabs.filter(doc => doc.owner !== worktreeTarget.id));
+          if (activeDocument?.owner === worktreeTarget.id) setDocumentKey('');
+          setWorktreeTarget(undefined);
+        }} />}
       {confirm && (
         <ConfirmAction
           title={

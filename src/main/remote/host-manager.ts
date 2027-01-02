@@ -158,6 +158,8 @@ export class HostManager {
   async call(method: string, input?: unknown): Promise<unknown> {
     if (method.startsWith('host.')) return this.callLocal(method, input);
     if (!this.isRemote) return this.service.call(method, input);
+    if (method.startsWith('terminal.worktree.') || method === 'git.worktree.repository')
+      throw new Error('此操作仅允许在主机本机执行');
     if (method === 'directory.pick') throw new Error('请使用远程目录选择器');
     if (method === 'conversation.workspace' && (!input || typeof input !== 'object' || !('path' in input)))
       throw new Error('请先从远程主机选择工作目录');

@@ -1,6 +1,8 @@
-import { Children, isValidElement, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Children, isValidElement, lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { highlightCode } from './code-highlight';
+
+const MermaidDiagram = lazy(() => import('./message-mermaid'));
 
 export function CopyButton({ value, label = '复制内容', caption = '复制', onCopied }: {
   value: string;
@@ -71,13 +73,19 @@ export function CopyableCode({ children }: { children?: ReactNode }) {
   const code = Children.toArray(children).find((child) => isValidElement(child));
   const className = isValidElement<{ className?: string }>(code) ? (code.props.className ?? '') : '';
   const language = /language-([^\s]+)/.exec(className)?.[1] ?? '';
+  const diagram = /^(mermaid|mmd)$/i.test(language) && text.length <= 50_000 && !!text.trim();
+  const source = <HighlightedCode>{children}</HighlightedCode>;
   return (
     <div className="copyable-code">
       <div className="code-toolbar">
         <span>{language || '代码'}</span>
         <CopyButton value={text} label="复制代码" />
       </div>
-      <HighlightedCode>{children}</HighlightedCode>
+      {diagram ? (
+        <Suspense fallback={source}>
+          <MermaidDiagram text={text}>{source}</MermaidDiagram>
+        </Suspense>
+      ) : source}
     </div>
   );
 }

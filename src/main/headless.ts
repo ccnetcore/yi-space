@@ -151,10 +151,12 @@ async function main() {
     await server?.stop();
     service.connections.stop();
     service.plugins.cancel();
+    await service.plugins.dispose();
     await service.scheduler.stopAll();
     service.scheduler.dispose();
     await service.terminals.dispose();
     service.codexImport.dispose();
+    service.performance.dispose();
     service.authorization.cancel();
     await service.yxUsageReporter.close();
     service.logs.write('info', 'app.stopped');

@@ -324,6 +324,19 @@ button.brand-mark:focus-visible {
   position: static;
   margin: 0;
 }
+.copyable-code .mermaid-diagram {
+  display: grid;
+  place-items: center;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 14px;
+}
+.copyable-code .mermaid-diagram .image-button {
+  max-width: 100%;
+  margin: 0;
+}
+.copyable-code .mermaid-diagram .image-button img {
+  max-height: min(60vh, 600px);
+}
 .copyable-code > pre {
   margin: 0 !important;
   padding: 14px !important;

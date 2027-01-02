@@ -49,6 +49,9 @@ export class ChatAcpRuntime implements AgentRuntime {
   private terminalDecoders = new Map<string, TextDecoder>();
   private answers = new Map<string, (result: unknown) => void>();
   private output = new RuntimeOutput(event => this.dispatch(event));
+  get pid(): number | undefined {
+    return this.child?.pid;
+  }
 
   constructor(private options: RuntimeOptions) {
     this.mcp = new ChatMcp(async (name, args, signal) => {

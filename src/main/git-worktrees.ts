@@ -73,5 +73,5 @@ export async function createWorktree(cwd: string, name: string | undefined, git:
     await rmdir(plan.path).catch(() => {});
     throw error;
   }
-  return plan.path;
+  return { path: plan.path, branch: plan.branch };
 }

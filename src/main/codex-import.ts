@@ -565,7 +565,7 @@ export class CodexImport {
       if (!history.messages.length) throw new Error('此会话没有可导入的聊天消息');
       await this.close(prepared);
       const threadId = prepared.thread.id;
-      const result = this.store.mutate((s) => {
+      const result = this.store.mutate((s, traces) => {
         if ((group?.members ?? [agentId]).some((id) => !s.agents.some((a) => a.id === id && !a.deleted)))
           throw new Error('所选 AI 伙伴已被删除');
         const c: Conversation = {
@@ -585,7 +585,7 @@ export class CodexImport {
         s.conversations.push(c);
         s.messages.push(...history.messages);
         s.runs.push(...history.runs);
-        s.traces.push(...history.traces);
+        traces.insertMany(history.traces);
         const info = systemMessage(
           s,
           c.id,

@@ -61,6 +61,7 @@ import { TencentDocs } from './plugins/tencent-docs';
 import { GitHubMcp } from './plugins/github-mcp';
 import { GitLabMcp } from './plugins/gitlab-mcp';
 import { Diagnostics, errorContext } from './diagnostics';
+import { PerformanceDiagnostics } from './performance-diagnostics';
 import { restorePresetAgent, seedPresetAgents } from './preset-agents';
 import { defaultAvatar } from '../shared/presets';
 import { executeConnectionCommand } from './connections/commands';
@@ -72,6 +73,7 @@ import {
   MAX_REQUEST_RETRIES,
 } from '../shared/provider';
 import { DEFAULT_REASONING_EFFORT, reasoningEfforts } from '../shared/reasoning';
+import { engineIds, MAX_ACP_MODEL_ID_LENGTH } from '../shared/work-engines';
 import { messageLinkTarget } from '../shared/message-link';
 import { updateSources } from '../shared/update-source';
 import { releasePage } from './release-source';
@@ -144,6 +146,7 @@ export class Service {
   readonly plugins: Plugins;
   readonly capabilities: Capabilities;
   readonly logs: Diagnostics;
+  readonly performance: PerformanceDiagnostics;
   private vault: Vault;
   private yxUsage?: YxUsageClient;
   readonly yxUsageReporter: YxUsageReporter;
@@ -204,6 +207,10 @@ export class Service {
     this.capabilities = new Capabilities(this.store,this.plugins);
     this.scheduler = new Scheduler(this.store, executable, () => this.vault.get(), undefined, this.plugins,this.capabilities,this.yxUsageReporter);
     this.terminals = new TerminalManager(this.store, this.tools, executable, () => this.vault.get(), this.logs, this.git, this.scheduler,this.capabilities,this.yxUsageReporter);
+    this.performance = new PerformanceDiagnostics({
+      getTerminalProcesses: () => this.terminals.processDescriptors(),
+      getChatProcesses: () => this.scheduler.activeProcessDescriptors(),
+    });
     this.codexImport = new CodexImport(this.store, executable, this.tools.env(), (c, a, s) =>
       this.scheduler.fingerprint(c, a, s),
     );
@@ -309,14 +316,16 @@ export class Service {
     if (unsupportedModel({ baseUrl, yxCatalog: this.store.state.provider.yxCatalog }, model))
       throw new Error(`模型 ${model} 不支持 Responses，请选择其他模型`);
   }
-  snapshot(): Snapshot {
+  snapshot(options?: { omitTraces?: boolean }): Snapshot {
     // Filter into new arrays. Electron already clones the result across IPC.
-    const { managedCapabilities: _privateCapabilities, ...settings } = this.store.state.settings;
-    const state = { ...this.store.state, settings };
+    const base = this.store.stateWithoutTraces();
+    const { managedCapabilities: _privateCapabilities, ...settings } = base.settings;
+    const state = { ...base, settings };
     const obsolete = new Set(state.interactions.filter((i) => i.kind !== 'questions').map((i) => i.id));
     state.interactions = state.interactions.filter((i) => !obsolete.has(i.id));
     state.messages = state.messages.filter((m) => !m.interactionId || !obsolete.has(m.interactionId));
-    state.traces = state.traces.filter((t) => t.kind !== 'permission');
+    const omitTraces = options?.omitTraces === true;
+    state.traces = omitTraces ? [] : this.store.allTraces({ excludePermission: true });
     return {
       ...state,
       dataRoot: this.root,
@@ -327,6 +336,8 @@ export class Service {
       authorization: { ...this.authorization.state },
       terminalProcesses: this.terminals.states(),
       connections: this.connections.snapshot(),
+      ...(omitTraces ? { tracesOmitted: true } : {}),
+      tracesRevision: this.store.tracesRevision,
     };
   }
   async call(method: string, raw: unknown): Promise<unknown> {
@@ -368,7 +379,7 @@ export class Service {
     if (method.startsWith('connection.')) return this.connections.call(method, raw);
     if (method.startsWith('terminal.')) {
       const result = await this.terminals.call(method, raw);
-      if (method === 'terminal.delete' || method === 'terminal.deleteArchived' || method === 'terminal.project.delete') this.connections.repairArchivedBindings();
+      if (['terminal.delete', 'terminal.deleteArchived', 'terminal.project.delete', 'terminal.worktree.delete'].includes(method)) this.connections.repairArchivedBindings();
       return result;
     }
     if (method.startsWith('git.')) return this.git.call(method, raw);
@@ -397,6 +408,11 @@ export class Service {
           return true;
         });
       }
+      case 'diagnostics.performance':
+        return this.performance.collect();
+      case 'diagnostics.performance.stop':
+        this.performance.stop();
+        return true;
       case 'logs.list':
         return this.logs.snapshot();
       case 'logs.open': {
@@ -425,8 +441,32 @@ export class Service {
         });
         return true;
       }
-      case 'snapshot':
-        return this.snapshot();
+      case 'snapshot': {
+        const opts = raw && typeof raw === 'object'
+          ? z.object({ omitTraces: z.boolean().optional() }).parse(raw)
+          : undefined;
+        return this.snapshot(opts);
+      }
+      case 'traces.query': {
+        const p = z
+          .object({
+            conversationId: ID.optional(),
+            runId: ID.optional(),
+          })
+          .strict()
+          .parse(raw ?? {});
+        if (p.runId) {
+          return this.store.queryTracesByRun(p.runId, { excludePermission: true });
+        }
+        if (p.conversationId) {
+          const runIds = this.store.state.runs
+            .filter((r) => r.conversationId === p.conversationId)
+            .map((r) => r.id);
+          if (!runIds.length) return [];
+          return this.store.queryTracesByRuns(runIds, { excludePermission: true });
+        }
+        return [];
+      }
       case 'codexImport.list': {
         const p = z
           .object({
@@ -1163,7 +1203,7 @@ export class Service {
             await new Promise(resolve => setTimeout(resolve, 50));
           if (this.scheduler.isConversationActive(cid)) throw new Error('会话仍在停止，请稍后再删除');
         }
-        const result = this.store.mutate(s => deleteConversations(s, [cid]));
+        const result = this.store.mutate((s, traces) => deleteConversations(s, [cid], traces));
         this.connections.repairArchivedBindings();
         this.logs.write('info', 'conversations.deleted', { count: result.deleted });
         return result;
@@ -1173,7 +1213,7 @@ export class Service {
         if (ids.some((cid) => this.scheduler.isConversationActive(cid)))
           throw new Error('所选会话仍在执行或正在停止，请稍后再删除');
         this.connections.repairArchivedBindings();
-        const result = this.store.mutate((s) => deleteArchivedConversations(s, ids));
+        const result = this.store.mutate((s, traces) => deleteArchivedConversations(s, ids, traces));
         this.logs.write('info', 'conversations.deleted', { count: result.deleted });
         return result;
       }
@@ -1185,7 +1225,7 @@ export class Service {
       case 'message.rewind': {
         const { conversationId, messageId, lastSeq } = z.object({ conversationId: ID, messageId: ID, lastSeq: z.number().int().positive() }).strict().parse(raw);
         if (this.scheduler.isConversationActive(conversationId)) throw new Error('请先停止当前会话的执行，再撤回消息');
-        return this.store.mutate(state => rewindConversation(state, conversationId, messageId, lastSeq));
+        return this.store.mutate((state, traces) => rewindConversation(state, conversationId, messageId, lastSeq, traces));
       }
       case 'message.send': {
         const p = z
@@ -1456,6 +1496,25 @@ export class Service {
         });
         return p.locale;
       }
+      case 'settings.acp.update': {
+        const patch = z
+          .union([
+            z.object({ acpAutoTitle: z.boolean() }).strict(),
+            z.object({ engine: z.enum(engineIds), model: z.string().trim().min(1).max(MAX_ACP_MODEL_ID_LENGTH) }).strict(),
+            z.object({ engine: z.enum(engineIds), reasoningEffort: z.enum(reasoningEfforts) }).strict(),
+          ])
+          .parse(raw);
+        this.store.mutate(({ settings }) => {
+          if ('acpAutoTitle' in patch) {
+            settings.acpAutoTitle = patch.acpAutoTitle;
+          } else {
+            const { engine, ...change } = patch;
+            const defaults = (settings.desktopAcpDefaults ??= {});
+            defaults[engine] = { model: 'default', reasoningEffort: 'default', ...defaults[engine], ...change };
+          }
+        });
+        return true;
+      }
       case 'settings.save': {
         const p = z
           .object({
@@ -1465,11 +1524,6 @@ export class Service {
             locale: z.enum(LOCALE_CODES).optional(),
             fontSize: z.number().int().min(12).max(20),
             terminalFontSize: z.number().int().min(10).max(32).optional(),
-            desktopAcpDefaults: z.object({
-              codex: z.object({ model: z.string().trim().min(1).max(1024), reasoningEffort: z.enum(reasoningEfforts) }).strict(),
-              claudeCode: z.object({ model: z.string().trim().min(1).max(1024), reasoningEffort: z.enum(reasoningEfforts) }).strict(),
-              antigravity: z.object({ model: z.string().trim().min(1).max(1024), reasoningEffort: z.enum(reasoningEfforts) }).strict(),
-            }).strict().optional(),
           })
           .strict()
           .parse(raw);
@@ -1566,7 +1620,7 @@ export class Service {
         this.connections.clear();
         this.plugins.reset();
         this.vault.clear();
-        this.store.mutate((s) => {
+        this.store.mutate((s, traces) => {
           for (const key of [
             'agents',
             'conversations',
@@ -1575,7 +1629,6 @@ export class Service {
             'deliveries',
             'tasks',
             'runs',
-            'traces',
             'interactions',
             'memories',
             'mappings',
@@ -1588,6 +1641,7 @@ export class Service {
             'schedules',
           ] as const)
             s[key] = [];
+          traces.clearAll();
           s.provider.hasKey = false;
           s.provider.verified = {};
           s.settings.onboarded = false;

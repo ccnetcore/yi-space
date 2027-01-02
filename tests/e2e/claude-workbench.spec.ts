@@ -18,13 +18,14 @@ test('Claude keeps native history when switching both ways and only offers Messa
   const store = new Store(data);
   store.mutate(s => {
     s.settings.onboarded = true;
+    s.settings.learning = { accepted: true };
     s.provider.customModels = ['untyped-custom'];
   });
   store.close();
   const sessionId = 'a0000001-0000-4000-b000-000000000003';
   writeFileSync(join(bin, 'claude.cmd'), '@echo off\r\nnode "%~dp0cli.cjs" %*\r\n');
   writeFileSync(join(bin, 'cli.cjs'), `
-    if (process.argv.includes('--version')) { console.log('claude 1.0.0'); process.exit(0); }
+    if (process.argv.includes('-v') || process.argv.includes('--version')) { console.log('claude 1.0.0'); process.exit(0); }
     const fs = require('node:fs');
     const args = process.argv.slice(2);
     fs.writeFileSync('cli-args.json', JSON.stringify(args));
@@ -117,7 +118,9 @@ test('Claude keeps native history when switching both ways and only offers Messa
   require(${JSON.stringify(resolve('dist/main/index.js'))});`);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !['PATH', 'ELECTRON_RUN_AS_NODE', 'ANTHROPIC_MODEL'].includes(key.toUpperCase()))) as Record<string,string>;
-  const app = await launchTestElectron({ args: [boot], env: { ...env, Path: bin + delimiter + process.env.PATH, YISPACE_DATA_DIR: data } });
+  const app = await launchTestElectron({ args: [boot], env: {
+    ...env, Path: bin + delimiter + process.env.PATH, YISPACE_DATA_DIR: data, CLAUDE_CONFIG_DIR: join(root, 'claude-config'),
+  } });
   try {
     const page = await app.firstWindow();
     const snapshot = () => page.evaluate(() => window.yispace.call<Snapshot>('snapshot'));
@@ -143,7 +146,10 @@ test('Claude keeps native history when switching both ways and only offers Messa
     await projectChoice(page, 'Claude 项目', '桌面端', 'Claude Code');
     await expect(desktop.getByText('在这个工作区开始编程')).toBeVisible();
     await expect(page.getByRole('button', { name: '切换到终端' })).toBeEnabled();
-    await expect(page.getByRole('tab', { name: '配置文件' })).toHaveCount(0);
+    await page.getByRole('tab', { name: '配置文件' }).click();
+    await expect(page.locator('.terminal-config-list')).toContainText('settings.json');
+    await expect(page.locator('.terminal-config-list')).toContainText('.claude.json');
+    await page.getByRole('tab', { name: '文件', exact: true }).click();
     await expect(desktop.getByRole('button', { name: /^思考强度/ })).toHaveCount(0);
     await desktop.getByRole('button', { name: '审批行为：完全访问' }).click();
     const picker = page.locator('.permission-picker:popover-open');

@@ -21,6 +21,7 @@ import {
   Palette,
   Bell,
   Database,
+  Activity,
   ScrollText,
   Info,
 } from 'lucide-react';
@@ -28,19 +29,19 @@ import { NotificationsSettingsPanel } from './notifications';
 import { LearningChecklistPanel, LearningSidebarEntry } from './learning-panel';
 import { trackLearning } from './learning-tracker';
 import { LanguageSelect, useI18n } from './i18n';
-import type { Agent, Conversation, Memory, Settings, Snapshot } from '../shared/types';
+import type { Agent, Conversation, Memory, Snapshot } from '../shared/types';
 import { defaultGroupName, MAX_ADDITIONAL_WORKSPACES } from '../shared/conversation';
 import { Avatar, IconButton, Modal, type Act } from './ui';
 import { CopyButton } from './copy-button';
 import { ConversationAvatar } from './conversation-avatar';
 import { ArchivedConversations } from './session-archive';
 import { LogsPanel } from './logs-panel';
+import { PerformanceDiagnosticsPanel } from './performance-diagnostics';
 import { ModelInput } from './model-input';
 import { modelChoices, savedCustomModelIds, usesYxCatalog } from '../shared/model-catalog';
 import { AgentModelsDialog } from './agent-models-dialog';
 import { ContextLimitInput, modelContextLimit } from './context-limit';
 import { ReasoningSelect } from './reasoning-select';
-import { engineIds, type WorkEngine } from '../shared/work-engines';
 import { UpdatePanel } from './update-panel';
 import { HostsSettings } from './hosts-settings';
 import type { YiSpaceDeepLink } from '../shared/remote-host';
@@ -963,31 +964,19 @@ export function SettingsPanel({
 }) {
   const { locale, setLocale, t, translateText } = useI18n();
   const [tab, setTab] = useState(() => normalizeSettingsTab(initial));
-  const [settings, setSettings] = useState({ ...state.settings });
+  const [settings, setSettings] = useState(() => {
+    const { workspaceRoot, concurrency, theme, fontSize, terminalFontSize } = state.settings;
+    return { workspaceRoot, concurrency, theme, fontSize, terminalFontSize };
+  });
   const [notice, setNotice] = useState('');
   const [confirm, setConfirm] = useState('');
   const [purge, setPurge] = useState(false);
   useEffect(() => setTab(normalizeSettingsTab(initial)), [initial, rev]);
   useEffect(() => {
-    setSettings((prev) => (prev.locale === locale ? prev : { ...prev, locale }));
-  }, [locale]);
-  useEffect(() => {
     if (tab === 'about') trackLearning('about_visited');
   }, [tab]);
   const save = async () => {
-    const { workspaceRoot, concurrency, theme, fontSize, terminalFontSize } = settings;
-    const desktopAcpDefaults = Object.fromEntries(engineIds.map(engine => [engine,
-      settings.desktopAcpDefaults?.[engine] ?? { model: 'default', reasoningEffort: 'default' },
-    ])) as NonNullable<Settings['desktopAcpDefaults']>;
-    if (await act('settings.save', { workspaceRoot, concurrency, theme, locale, fontSize, terminalFontSize, desktopAcpDefaults }))
-      setNotice(t('settings.saved'));
-  };
-  const updateDesktopAcpDefault = (engine: WorkEngine, value: Partial<{ model: string; reasoningEffort: ReasoningEffort }>) => {
-    const current = settings.desktopAcpDefaults?.[engine] ?? { model: 'default', reasoningEffort: 'default' as const };
-    setSettings({
-      ...settings,
-      desktopAcpDefaults: { ...settings.desktopAcpDefaults, [engine]: { ...current, ...value } },
-    });
+    if (await act('settings.save', { ...settings, locale })) setNotice(t('settings.saved'));
   };
   const tabs = [
     { id: 'appearance', name: t('settings.tab.appearance'), icon: <Palette size={17} aria-hidden="true" /> },
@@ -997,6 +986,7 @@ export function SettingsPanel({
     { id: 'hosts', name: t('settings.tab.hosts'), icon: <MonitorSmartphone size={17} aria-hidden="true" /> },
     { id: 'ssh', name: t('settings.tab.ssh'), icon: <SshMark size={17} /> },
     { id: 'data', name: t('settings.tab.data'), icon: <Database size={17} aria-hidden="true" /> },
+    { id: 'performance', name: t('settings.tab.performance'), icon: <Activity size={17} aria-hidden="true" /> },
     { id: 'logs', name: t('settings.tab.logs'), icon: <ScrollText size={17} aria-hidden="true" /> },
     { id: 'about', name: t('settings.tab.about'), icon: <Info size={17} aria-hidden="true" /> },
   ];
@@ -1038,7 +1028,7 @@ export function SettingsPanel({
           </div>
         )}
         <div className={`settings-content${tab === 'learning' ? ' settings-content-learning' : ''}`}>
-          {!['hosts', 'desktopAcp', 'ssh', 'learning'].includes(tab) && (
+          {!['hosts', 'desktopAcp', 'ssh', 'learning', 'performance'].includes(tab) && (
             <h2 className="settings-page-title">{currentTab?.name}</h2>
           )}
           {tab === 'notifications' && <NotificationsSettingsPanel state={state} act={act} />}
@@ -1062,12 +1052,13 @@ export function SettingsPanel({
           {tab === 'hosts' && <HostsSettings autoOpenPair={autoOpenPair} deepLink={deepLink} />}
           {tab === 'desktopAcp' && (
             <AiToolsSettings
-              defaults={settings.desktopAcpDefaults}
-              onUpdateDefault={updateDesktopAcpDefault}
-              onSave={save}
+              key={state.hostContext?.activeHostId}
+              hostId={state.hostContext?.activeHostId ?? 'local'}
+              settings={state.settings}
               act={act}
             />
           )}
+          {tab === 'performance' && <PerformanceDiagnosticsPanel act={act} />}
           {tab === 'logs' && <LogsPanel act={act} />}
           {tab === 'appearance' && (
             <div className="settings-grouped-pane">
@@ -1102,10 +1093,7 @@ export function SettingsPanel({
                     variant="select"
                     ariaLabel={t('settings.appearance.languageLabel')}
                     value={locale}
-                    onChange={async (nextLocale) => {
-                      setSettings((prev) => ({ ...prev, locale: nextLocale }));
-                      await setLocale(nextLocale);
-                    }}
+                    onChange={setLocale}
                   />
                 </div>
                 <div className="settings-row">

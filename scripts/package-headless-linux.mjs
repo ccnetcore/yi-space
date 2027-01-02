@@ -83,7 +83,7 @@ try {
   mkdirSync(join(root, 'codex-acp'));
   copyFileSync(adapter, join(root, 'codex-acp/index.mjs'));
   copyFileSync('node_modules/@agentclientprotocol/codex-acp/LICENSE', join(root, 'codex-acp/LICENSE'));
-  copyFileSync('yispace-skills/linux.md', join(root, 'README.md'));
+  copyFileSync('skills/linux.md', join(root, 'README.md'));
   for (const file of ['yispace-headless', 'yispace', 'install.sh']) {
     const source = file === 'install.sh' ? 'scripts/install-linux.sh' : 'scripts/run-headless-linux.sh';
     writeFileSync(join(root, file), readFileSync(source, 'utf8').replaceAll('\r\n', '\n'));

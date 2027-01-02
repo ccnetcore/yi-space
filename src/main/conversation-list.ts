@@ -1,5 +1,6 @@
 import type { AppState, Conversation } from '../shared/types';
 import { liveStatuses } from '../shared/types';
+import type { TraceTxn } from './store';
 import { randomUUID } from 'node:crypto';
 import { MAX_PINNED_CONVERSATIONS } from '../shared/conversation-list';
 
@@ -41,14 +42,14 @@ export function archiveConversation(s: AppState, id: string, archived: boolean) 
   else c.updatedAt = Date.now();
 }
 
-export function deleteArchivedConversations(s: AppState, ids: string[]) {
+export function deleteArchivedConversations(s: AppState, ids: string[], traces?: TraceTxn) {
   if (!ids.length) throw new Error('请选择要删除的归档会话');
   if (ids.some(id => !s.conversations.find(c => c.id === id)?.archivedAt))
     throw new Error('仅支持删除已归档的会话，请刷新后重试');
-  return deleteConversations(s, ids);
+  return deleteConversations(s, ids, traces);
 }
 
-export function deleteConversations(s: AppState, ids: string[]) {
+export function deleteConversations(s: AppState, ids: string[], traces?: TraceTxn) {
   const selected = new Set(ids);
   if (ids.some(id => !s.conversations.some(c => c.id === id))) throw new Error('会话不存在');
   if (s.runs.some((r) => selected.has(r.conversationId) && liveStatuses.includes(r.status)))
@@ -66,7 +67,8 @@ export function deleteConversations(s: AppState, ids: string[]) {
   s.tasks = s.tasks.filter((t) => !selected.has(t.conversationId));
   s.runs = s.runs.filter((r) => !selected.has(r.conversationId));
   s.deliveries = s.deliveries.filter((d) => !selected.has(d.conversationId));
-  s.traces = s.traces.filter((t) => !runs.has(t.runId));
+  if (traces) traces.deleteByRunIds(runs);
+  else s.traces = s.traces.filter((t) => !runs.has(t.runId));
   s.interactions = s.interactions.filter((i) => !runs.has(i.runId));
   s.mappings = s.mappings.filter((m) => !selected.has(m.conversationId));
   s.memories = s.memories.filter((m) => !m.conversationId || !selected.has(m.conversationId));

@@ -261,6 +261,7 @@ if (!app.requestSingleInstanceLock()) {
         sshMonitor?.dispose();
         service.terminals.dispose();
         service.codexImport.dispose();
+        service.performance.dispose();
       });
       service.updater.on('install-failed', () => {
         quitting = false;
@@ -413,11 +414,13 @@ async function requestQuit() {
   }
   service?.connections.stop();
   service?.plugins.cancel();
+  await service?.plugins.dispose();
   await service?.scheduler.stopAll();
   service?.logs.write('info', 'app.stopped');
   service?.scheduler.dispose();
   await service?.terminals.dispose();
   service?.codexImport.dispose();
+  service?.performance.dispose();
   await hostManager?.stop();
   quitting = true;
   app.quit();
@@ -434,6 +437,8 @@ app.on('will-quit', () => {
   service?.updater.stopPolling();
   service?.authorization.cancel();
   service?.connections.stop();
+  service?.performance.dispose();
+  void service?.plugins.dispose();
   service?.store.close();
   tray?.destroy();
 });

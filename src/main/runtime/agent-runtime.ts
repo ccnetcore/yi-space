@@ -47,6 +47,7 @@ export type RuntimeEvent =
   | { type: 'done'; status: 'completed' | 'failed' | 'interrupted'; error?: string }
   | { type: 'error'; message: string; willRetry?: boolean };
 export interface AgentRuntime {
+  readonly pid?: number;
   start(input: RuntimeInput): Promise<{ threadId: string; turnId?: string }>;
   steer(input: RuntimeInput): Promise<void>;
   cancel(): Promise<void>;

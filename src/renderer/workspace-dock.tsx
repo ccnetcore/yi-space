@@ -8,6 +8,7 @@ import { trackLearning } from './learning-tracker';
 
 const tabType = 'application/x-yispace-tabs';
 const storageKey = 'yispace.workspace.tab-layout.v1';
+const MAX_BACKGROUND_ACP_TABS = 2;
 
 function savedLayout(): DockLayout | undefined {
   try {
@@ -130,8 +131,27 @@ export function WorkspaceDock({ tabs, selected, open, close, rename, archiveSess
   const panes = groups(layout.root);
   const byKey = new Map(tabs.map(t => [t.key, t]));
   const hosts = useRef(new Map<string, HTMLDivElement>());
+  const acpRecent = useRef<string[]>([]);
   const shown = new Set(panes.map(g => g.active));
-  const mounted = tabs.filter(t => shown.has(t.key) || t.document?.modified || (t.record && hosts.current.has(t.key)));
+
+  // Track recently viewed ACP tabs so inactive ACP sessions beyond a small LRU window
+  // are unmounted (releasing their DOM trees & decoded images) while PTY terminals stay alive.
+  acpRecent.current = acpRecent.current.filter(key => byKey.get(key)?.record?.mode === 'acp');
+  for (const key of shown) {
+    if (key && byKey.get(key)?.record?.mode === 'acp') {
+      acpRecent.current = [key, ...acpRecent.current.filter(item => item !== key)];
+    }
+  }
+  const warmBackgroundAcp = new Set(
+    acpRecent.current.filter(key => !shown.has(key) && hosts.current.has(key)).slice(0, MAX_BACKGROUND_ACP_TABS),
+  );
+
+  const mounted = tabs.filter(t => {
+    if (shown.has(t.key) || t.document?.modified) return true;
+    if (!t.record || !hosts.current.has(t.key)) return false;
+    return t.record.mode !== 'acp' || warmBackgroundAcp.has(t.key);
+  });
+  const mountedKeys = new Set(mounted.map(t => t.key));
   for (const tab of mounted) {
     if (!hosts.current.has(tab.key)) {
       const host = document.createElement('div');
@@ -140,7 +160,7 @@ export function WorkspaceDock({ tabs, selected, open, close, rename, archiveSess
     }
   }
   useLayoutEffect(() => {
-    for (const key of hosts.current.keys()) if (!byKey.has(key)) hosts.current.delete(key);
+    for (const key of hosts.current.keys()) if (!mountedKeys.has(key)) hosts.current.delete(key);
     if (!saved) return;
     if (JSON.stringify(saved) !== JSON.stringify(layout)) setSaved(layout);
     const sessions = tabs.filter(t => t.record).map(t => t.key);

@@ -5,7 +5,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { McpServer } from '@agentclientprotocol/sdk/experimental/v2';
-import type { PluginTools } from '../plugins/plugin-tools';
+import { toMcpContent, type PluginTools } from '../plugins/plugin-tools';
 import { actionTool } from './chat-tools';
 
 type ToolResult = Awaited<ReturnType<PluginTools['call']>> & { terminal?: boolean };
@@ -41,7 +41,7 @@ export class ChatMcp {
       const { name, arguments: args = {} } = params;
       const handler = this.handlers.get(name);
       const result: ToolResult = handler ? await handler.call(name, args) : await this.action(name, args, signal);
-      return { isError: !result.success, content: result.contentItems.map(item => ({ type: 'text', text: item.text })),
+      return { isError: !result.success, content: result.contentItems.map(toMcpContent),
         ...(result.terminal && { _meta: { 'yispace/terminal': true } }) };
     });
     try {

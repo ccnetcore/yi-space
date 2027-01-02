@@ -15,6 +15,18 @@
   color: var(--text);
   border-bottom-color: var(--text);
 }
+.terminal-quick-action {
+  border: 1px solid var(--line);
+  font-size: 0.78rem;
+  gap: 7px;
+}
+.terminal-quick-form label > .model-input,
+.terminal-quick-form label > .input-action {
+  margin-top: 0;
+}
+.terminal-quick-form .input-action input {
+  min-width: 0;
+}
 .terminal-config-list {
   padding: 8px;
   display: flex;

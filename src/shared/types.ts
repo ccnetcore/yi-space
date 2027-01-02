@@ -59,6 +59,7 @@ export type PanelWidthKey =
 export interface Settings {
   sshServers?: import('./ssh').SshServer[];
   sshIdleTimeoutMinutes?: number;
+  acpAutoTitle?: boolean;
   desktopAcpDefaults?: Partial<Record<import('./work-engines').WorkEngine, {
     model: string;
     reasoningEffort: ReasoningEffort;
@@ -402,6 +403,8 @@ export interface Snapshot extends AppState {
   terminalProcesses: TerminalProcess[];
   connections?: ConnectionsSnapshot;
   hostContext?: import('./remote-host').HostContext;
+  tracesOmitted?: boolean;
+  tracesRevision?: number;
 }
 export interface Bridge {
   filePath(file: File): string;

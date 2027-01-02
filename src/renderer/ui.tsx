@@ -259,7 +259,7 @@ export function ConversationImage({ src, name, onError, imageClassName }: {
           }
         }}
       >
-        <img ref={thumbnail} className={imageClassName} src={src} alt={name} onError={onError} />
+        <img ref={thumbnail} className={imageClassName} src={src} alt={name} loading="lazy" decoding="async" onError={onError} />
       </button>
       {preview && <ImagePreview image={preview} onClose={() => setPreview(undefined)} />}
     </>
@@ -275,9 +275,12 @@ export function AttachmentThumbnail({ attachment, act, imageClassName }: {
   useEffect(() => {
     if (attachment.kind !== 'image') return;
     let cancelled = false;
-    void act('attachment.image', attachment.id).then((value) => {
+    const load = typeof window !== 'undefined' && window.yispace?.call
+      ? window.yispace.call<string>('attachment.image', attachment.id)
+      : act('attachment.image', attachment.id);
+    void load.then((value) => {
       if (!cancelled && value) setSrc(value);
-    });
+    }).catch(() => {});
     return () => {
       cancelled = true;
     };

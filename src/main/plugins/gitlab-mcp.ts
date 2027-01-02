@@ -214,7 +214,7 @@ export class GitLabMcp {
     this.save('');
   }
 
-  tools(check: () => void): PluginTools {
+  tools(check: () => void): PluginTools<{ type: 'inputText'; text: string }> {
     const config = this.load();
     return new GitLabTools(config, () => {
       check();

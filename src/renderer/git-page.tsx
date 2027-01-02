@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import {
   GitBranch,
   Plus,
@@ -61,6 +61,7 @@ export function GitPage({ state, act, active, target, workspaceFiles }: {
   const [dialog, setDialog] = useState<Dialog>();
   const [branchMenu, setBranchMenu] = useState<{ name: string; remote: boolean; x: number; y: number }>();
   const openedBranchTarget = useRef('');
+  const currentSelection = useRef(selected);
   const generation = useRef(0);
   const diffGeneration = useRef(0);
   const loading = useRef(false);
@@ -103,7 +104,7 @@ export function GitPage({ state, act, active, target, workspaceFiles }: {
     };
   }, [branchMenu]);
   const refresh = async (force = false): Promise<GitStatus | undefined> => {
-    if (!repo || (loading.current && !force)) return undefined;
+    if (!repo || repo.id !== currentSelection.current || (loading.current && !force)) return undefined;
     loading.current = true;
     const n = ++generation.current;
     try {
@@ -119,10 +120,12 @@ export function GitPage({ state, act, active, target, workspaceFiles }: {
       if (n === generation.current) loading.current = false;
     }
   };
-  useEffect(() => {
+  useLayoutEffect(() => {
+    currentSelection.current = selected;
     generation.current++;
     diffGeneration.current++;
     setStatus(undefined);
+    setDialog(undefined);
     setDiff('');
     setDiffTitle('');
     setOutput('');
@@ -316,7 +319,7 @@ export function GitPage({ state, act, active, target, workspaceFiles }: {
                 拉取
               </button>
               <button
-                disabled={!!busy}
+                disabled={!!busy || !status}
                 onClick={() =>
                   setDialog({
                     title: '推送到远程',

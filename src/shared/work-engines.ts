@@ -1,6 +1,7 @@
 import type { ToolEnvironment } from './workbench';
 
 export const engineIds = ['codex', 'claudeCode', 'antigravity'] as const;
+export const MAX_ACP_MODEL_ID_LENGTH = 1024;
 export type WorkEngine = typeof engineIds[number];
 
 export const workEngines = {

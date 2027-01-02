@@ -1,10 +1,12 @@
 import { liveStatuses, type AppState } from '../shared/types';
+import type { TraceTxn } from './store';
 
 export function rewindConversation(
   state: AppState,
   conversationId: string,
   messageId: string,
   lastSeq: number,
+  traces?: TraceTxn,
 ) {
   const conversation = state.conversations.find((entry) => entry.id === conversationId && !entry.archivedAt);
   const history = state.messages.filter((message) => message.conversationId === conversationId);
@@ -70,16 +72,28 @@ export function rewindConversation(
     (delivery) => !messages.has(delivery.messageId) && !(delivery.taskId && tasks.has(delivery.taskId)),
   );
   state.runs = state.runs.filter((run) => !runs.has(run.id));
-  state.traces = state.traces.filter(
-    (trace) =>
-      !runs.has(trace.runId) &&
-      !(
-        affectedRuns.has(trace.runId) &&
-        (trace.afterMessageSeq !== undefined
+  if (traces) {
+    traces.deleteByRunIds(runs);
+    const partialRuns = [...affectedRuns].filter((runId): runId is string => typeof runId === 'string' && !runs.has(runId));
+    if (partialRuns.length) {
+      traces.deleteMatching(partialRuns, (trace) =>
+        trace.afterMessageSeq !== undefined
           ? trace.afterMessageSeq >= target.seq
-          : trace.at >= target.createdAt)
-      ),
-  );
+          : trace.at >= target.createdAt,
+      );
+    }
+  } else {
+    state.traces = state.traces.filter(
+      (trace) =>
+        !runs.has(trace.runId) &&
+        !(
+          affectedRuns.has(trace.runId) &&
+          (trace.afterMessageSeq !== undefined
+            ? trace.afterMessageSeq >= target.seq
+            : trace.at >= target.createdAt)
+        ),
+    );
+  }
   const removedInteractions = new Set(removed.map((message) => message.interactionId));
   state.interactions = state.interactions.filter(
     (item) => !runs.has(item.runId) && !removedInteractions.has(item.id),

@@ -35,6 +35,7 @@ export function fileKey(path: string) {
 export function WorkspaceGit({
   workspace,
   terminalId,
+  worktreeSession,
   fileModified,
   fileChanged,
   revision,
@@ -42,6 +43,7 @@ export function WorkspaceGit({
 }: {
   workspace: string;
   terminalId: string;
+  worktreeSession?: boolean;
   fileModified: (path: string) => boolean;
   fileChanged: (path: string, change: 'restore' | 'deleteNew') => void;
   revision: number;
@@ -76,7 +78,9 @@ export function WorkspaceGit({
         setNotice('当前目录未检测到 Git 仓库');
         return;
       }
-      const repository = await call<GitRepository>('git.add', root.root);
+      const repository = worktreeSession && root.root === workspace
+        ? await call<GitRepository>('git.worktree.repository', terminalId)
+        : await call<GitRepository>('git.add', root.root);
       const state = await call<GitStatus>('git.status', repository.id);
       if (current === version.current) {
         setRepo(repository);
@@ -92,7 +96,7 @@ export function WorkspaceGit({
     return () => {
       ++version.current;
     };
-  }, [workspace, revision]);
+  }, [workspace, revision, worktreeSession, terminalId]);
 
   useLayoutEffect(() => {
     if (!branchMenu) return;

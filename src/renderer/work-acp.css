@@ -1450,3 +1450,20 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.acp-earlier-bar {
+  display: flex;
+  justify-content: center;
+  padding: 6px 0 12px;
+}
+.acp-earlier-button {
+  padding: 6px 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 12px;
+}
+.acp-earlier-button:hover {
+  color: var(--text);
+  background: var(--hover);
+}

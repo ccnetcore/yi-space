@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, stat
 import { basename, dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { availablePlugin, gitlabAccessLabel, isBuiltinMcp } from '../shared/plugins';
+import { availablePlugin, chromeModeLabel, gitlabAccessLabel, isBuiltinMcp } from '../shared/plugins';
 import { engineIds } from '../shared/work-engines';
 import { DEFAULT_REMOTE_PERMISSION } from '../shared/workbench';
 import type { CapabilityContext, InlineCapability } from '../shared/capabilities';
@@ -111,7 +111,9 @@ export class Capabilities {
           ? 'GitHub 官方 MCP 全部工具集'
           : plugin.id === 'gitlab-mcp'
             ? `${gitlabAccessLabel(plugin.gitlabSettings)} · ${plugin.gitlabSettings?.project ?? '自托管 GitLab'}`
-            : 'YiSpace 内置扩展',
+            : plugin.id === 'chrome-mcp'
+              ? `${chromeModeLabel(plugin.chromeSettings)} · Google Chrome DevTools MCP`
+              : 'YiSpace 内置扩展',
         unavailable: availablePlugin(plugin) ? undefined : '请先在插件中开启并连接',
       }));
     for (const engine of terminal && !remote ? [terminal.engine] : engineIds) {

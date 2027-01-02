@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { AcpAgent, AcpTask } from '../shared/acp-tasks';
-import { activeAcpTask, acpTaskStatusLabels, acpWorkerScope } from '../shared/acp-tasks';
+import { acpInputText, activeAcpTask, acpTaskStatusLabels, acpWorkerScope } from '../shared/acp-tasks';
+import { limitName } from '../shared/conversation';
 import { engineIds } from '../shared/work-engines';
 import type { AcpSnapshot, AcpTurnResult, TerminalRecord } from '../shared/workbench';
 import { waitingForAcpAnswer } from '../shared/workbench';
@@ -41,6 +42,7 @@ export const reportAcpTaskSchema = z.object({
 interface TaskHost {
   chat?: Pick<Scheduler, 'enqueueDesktopTask' | 'wake' | 'stop' | 'retryTask'>;
   view(id: string): AcpSnapshot | undefined;
+  worktreeBranch?(creator: string, workspace: string): Promise<string | undefined>;
   yieldTurn?(id: string, inputId: string): Promise<void>;
   create(creator: TerminalRecord, options: z.infer<typeof newAcpAgentSchema>): Promise<TerminalRecord>;
   submit(id: string, text: string, inputId: string): Promise<void>;
@@ -50,6 +52,10 @@ interface TaskHost {
 
 function remoteAgent(record: TerminalRecord) {
   return !!record.remoteEndpoint || record.target?.kind === 'ssh';
+}
+
+export function isDelegationMessage(text?: string) {
+  return !!text && /^\s*<yispace_task(?:_result)?\b/i.test(text);
 }
 
 export class AcpTaskService {
@@ -68,6 +74,7 @@ export class AcpTaskService {
 
   start() {
     this.store.on('chat-task-result', this.chatResultReady);
+    void this.restoreWorktreeTitles().catch(error => console.error('[ACP task titles]', error));
     if (
       this.store.state.acpTasks.some(
         (task) =>
@@ -88,6 +95,36 @@ export class AcpTaskService {
       });
     }
     this.kick();
+  }
+  private async restoreWorktreeTitles() {
+    if (!this.host.worktreeBranch) return;
+    for (const worker of this.store.state.terminals) {
+      if (this.stopped) return;
+      if (worker.mode !== 'acp' || worker.archivedAt || !worker.projectId) continue;
+      if (worker.acpTitleSource !== 'agent' && worker.acpTitleSource !== 'prompt') continue;
+      const wrapped = worker.name.match(/^<yispace_task\s+id="([^"]+)">/);
+      if (!wrapped && !(worker.acpTitleSource === 'prompt' && worker.name.startsWith('委派任务 · '))) continue;
+      const task = this.store.state.acpTasks.find(item => {
+        if (item.chat || item.projectId !== worker.projectId || item.targetId !== worker.id) return false;
+        if (wrapped) return item.id === wrapped[1];
+        const prompt = acpInputText(this.taskPrompt(item)).replace(/\s+/g, ' ').trim();
+        return worker.name === limitName(prompt).trimEnd();
+      });
+      if (!task) continue;
+      const creator = this.store.state.terminals.find(item => item.id === task.creatorId);
+      if (!creator || creator.projectId !== worker.projectId || creator.workspace === worker.workspace) continue;
+      const branch = await this.host.worktreeBranch(creator.workspace, worker.workspace).catch(() => undefined);
+      if (this.stopped) return;
+      if (!branch || !this.store.state.acpTasks.some(item => item.id === task.id)) continue;
+      const current = this.store.state.terminals.find(item => item.id === worker.id);
+      if (current?.mode !== 'acp' || current.archivedAt || current.workspace !== worker.workspace) continue;
+      if (current.name !== worker.name || current.acpTitleSource !== worker.acpTitleSource) continue;
+      this.store.mutate(state => {
+        const record = state.terminals.find(item => item.id === worker.id)!;
+        record.name = branch;
+        delete record.acpTitleSource;
+      });
+    }
   }
   stop() {
     this.store.off('chat-task-result', this.chatResultReady);

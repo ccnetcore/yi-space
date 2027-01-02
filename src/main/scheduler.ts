@@ -18,7 +18,7 @@ import { selectedPlugins } from '../shared/plugins';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, copyFileSync } from 'node:fs';
 import { join, resolve, relative, isAbsolute, basename, extname, sep } from 'node:path';
 import { z } from 'zod';
-import { Store, id, addMessage, systemMessage, newTask, pauseQueue, queueId, pruneIdleQueues, deleteChatTask } from './store';
+import { Store, id, addMessage, systemMessage, newTask, pauseQueue, queueId, pruneIdleQueues, deleteChatTask, type TraceTxn } from './store';
 import { DEFAULT_REASONING_EFFORT } from '../shared/reasoning';
 import { unsupportedModel } from '../shared/model-catalog';
 import { ChatAcpRuntime } from './runtime/chat-acp-runtime';
@@ -201,6 +201,41 @@ export class Scheduler {
     dispatchDueSchedules(this.store, now, (state, conversationId, text) =>
       this.enqueueMessage(state, { conversationId, text, independent: true }));
     this.wake();
+  }
+  activeProcessDescriptors() {
+    const state = this.store.state;
+    const conversations = new Map(state.conversations.map((item) => [item.id, item]));
+    const agents = new Map(state.agents.map((item) => [item.id, item]));
+    const runs = new Map(state.runs.map((item) => [item.id, item]));
+    const items: {
+      key: string;
+      runId: string;
+      conversationId: string;
+      conversationName: string;
+      agentId: string;
+      agentName: string;
+      model: string;
+      status: 'working' | 'blocked' | 'idle';
+      pid?: number;
+    }[] = [];
+    for (const active of this.active.values()) {
+      const run = runs.get(active.runId);
+      if (!run) continue;
+      const conversation = conversations.get(run.conversationId);
+      const agent = agents.get(run.agentId);
+      items.push({
+        key: active.key,
+        runId: active.runId,
+        conversationId: run.conversationId,
+        conversationName: conversation?.name ?? run.conversationId,
+        agentId: run.agentId,
+        agentName: agent?.name ?? run.agentId,
+        model: run.model,
+        status: run.status === 'waiting_user' ? 'blocked' : 'working',
+        pid: active.runtime.pid,
+      });
+    }
+    return items;
   }
   get busy() {
     return this.active.size > 0;
@@ -887,7 +922,7 @@ export class Scheduler {
       void this.interaction(a, event).catch((error) => this.failActive(a, String(error)));
       return;
     }
-    this.store.mutate((s) => {
+    this.store.mutate((s, traces) => {
       const run = s.runs.find((x) => x.id === a.runId)!;
       if (!liveStatuses.includes(run.status)) return;
       run.updatedAt = Date.now();
@@ -939,6 +974,7 @@ export class Scheduler {
           if (event.detail)
             this.trace(
               s,
+              traces,
               run.id,
               'reasoning',
               '思考摘要',
@@ -955,6 +991,7 @@ export class Scheduler {
           if (!stopping && !awaiting) run.status = run.activeTools.length ? 'working' : 'starting';
           this.trace(
             s,
+            traces,
             run.id,
             'tool',
             event.name,
@@ -974,7 +1011,7 @@ export class Scheduler {
             task.changes.push({ at: Date.now(), text: event.explanation || '运行时更新计划' });
             task.updatedAt = Date.now();
           }
-          this.trace(s, run.id, 'plan', '计划更新', JSON.stringify(event.steps));
+          this.trace(s, traces, run.id, 'plan', '计划更新', JSON.stringify(event.steps));
           break;
         }
         case 'resolved': {
@@ -991,11 +1028,11 @@ export class Scheduler {
         }
         case 'error':
           if (event.willRetry) {
-            this.trace(s, run.id, 'retry', '模型请求正在重试', event.message);
+            this.trace(s, traces, run.id, 'retry', '模型请求正在重试', event.message);
             break;
           }
           run.error = event.message;
-          this.trace(s, run.id, 'error', '运行时错误', event.message);
+          this.trace(s, traces, run.id, 'error', '运行时错误', event.message);
           break;
       }
     });
@@ -1017,6 +1054,7 @@ export class Scheduler {
   }
   private trace(
     s: AppState,
+    traces: TraceTxn,
     runId: string,
     kind: string,
     title: string,
@@ -1027,15 +1065,16 @@ export class Scheduler {
     taskAction?: TaskAction,
     toolInfo?: ToolInfo,
   ) {
-    const existing = itemId ? s.traces.find((x) => x.runId === runId && x.itemId === itemId) : undefined;
+    const existing = itemId ? traces.findByItem(runId, itemId) : undefined;
     if (existing) {
       existing.detail = (append ? existing.detail + detail : detail).slice(-24000);
       existing.status = status;
       existing.updatedAt = Date.now();
       existing.taskAction = taskAction ?? existing.taskAction;
       existing.toolInfo = toolInfo ?? existing.toolInfo;
-    } else
-      s.traces.push({
+      traces.upsert(existing);
+    } else {
+      traces.upsert({
         id: id(),
         runId,
         kind,
@@ -1051,22 +1090,19 @@ export class Scheduler {
             .filter((m) => m.conversationId === s.runs.find((r) => r.id === runId)?.conversationId)
             .at(-1)?.seq ?? 0,
       });
-    const all = s.traces.filter((x) => x.runId === runId);
-    if (all.length > 1000) {
-      const remove = new Set(all.slice(0, all.length - 1000).map((x) => x.id));
-      s.traces = s.traces.filter((x) => !remove.has(x.id));
     }
+    traces.trimRun(runId, 1000);
   }
   private async finish(a: Active, event: RuntimeEvent & { type: 'done' }) {
     if (a.closing) return;
     a.closing = true;
     const current = this.store.state.runs.find((x) => x.id === a.runId)!;
-    this.store.mutate((s) => {
+    this.store.mutate((s, traces) => {
       const run = s.runs.find((x) => x.id === a.runId)!;
       run.status = run.status === 'stopping' ? 'cancelled' : event.status;
       run.error = event.error ?? run.error;
       if (run.status === 'failed') {
-        const completed = s.traces.filter(t => t.runId === run.id && t.kind === 'tool' && t.status === 'completed');
+        const completed = traces.listByRun(run.id).filter(t => t.kind === 'tool' && t.status === 'completed');
         if (completed.length) {
           const recent = completed.slice(-3).map(t => (toolLabel(t.toolInfo, t.status) ?? t.taskAction?.action ?? t.title).slice(0, 160));
           run.error = [run.error, `本轮已完成 ${completed.length} 个工具操作，重试前请核对工具记录。\n${recent.join('\n')}`].filter(Boolean).join('\n');
@@ -1440,12 +1476,12 @@ export class Scheduler {
           );
         if (action.action === 'update_plan') {
           if (!run.taskId || !action.plan?.length) throw new Error('需要活动任务和非空 plan 步骤');
-          this.store.mutate((s) => {
+          this.store.mutate((s, traces) => {
             const task = s.tasks.find((x) => x.id === run.taskId)!;
             task.plan = action.plan!;
             task.changes.push({ at: Date.now(), text: action.text });
             task.updatedAt = Date.now();
-            this.trace(s, run.id, 'plan', '计划更新', JSON.stringify(action.plan));
+            this.trace(s, traces, run.id, 'plan', '计划更新', JSON.stringify(action.plan));
           });
         }
         if (action.action === 'handoff') {
@@ -1565,7 +1601,7 @@ export class Scheduler {
       this.addInteraction(a, event, 'questions', '请回复运行时问题', event.payload);
     else {
       a.runtime.respond(event.requestId, { action: 'decline', content: null, _meta: null });
-      this.store.mutate((s) => this.trace(s, run.id, 'unsupported', '未支持的交互已拒绝', event.method));
+      this.store.mutate((s, traces) => this.trace(s, traces, run.id, 'unsupported', '未支持的交互已拒绝', event.method));
     }
   }
   private ensureCollaboration(run: Run) {

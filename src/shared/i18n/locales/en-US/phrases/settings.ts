@@ -9,6 +9,9 @@ export const settingsPhrases: Readonly<Record<string, string>> = {
   '安装已结束，仍未检测到可运行的命令。请检查 PATH 或使用手动命令后重新检测。':
     'Installation finished, but no executable was found. Check PATH or install manually, then recheck.',
   'AI 工具管理': 'AI Tools',
+  '自动命名 ACP 会话': 'Automatically name ACP sessions',
+  '先用首条消息的前 20 个字命名，收到工具生成的标题后自动更新。手动改名后不再覆盖。':
+    'Use the first 20 characters of the first message, then switch to the title provided by the tool. Manual names are never overwritten.',
   '正在检测…': 'Checking…',
   '检测中…': 'Checking…',
   重新检测: 'Recheck',
@@ -34,9 +37,10 @@ export const settingsPhrases: Readonly<Record<string, string>> = {
   '通过 CLI 升级': 'Upgrade via CLI',
   原生内置: 'Native Built-in',
   '默认模型 ID': 'Default Model ID',
+  '模型 ID 不能超过 1024 个字符': 'Model ID must not exceed 1024 characters',
   默认思考等级: 'Default Reasoning Effort',
-  '默认配置仅用于新建的 ACP 会话，default 表示跟随工具自身默认值':
-    'Defaults apply only to new ACP sessions; "default" follows each tool’s own default',
+  '默认配置自动保存，仅用于新建的 ACP 会话。模型 ID 留空或填写 default 表示跟随工具自身默认值。':
+    'Defaults are saved automatically and apply only to new ACP sessions. Leave the model ID blank or enter default to use the tool’s own default.',
   已更新: 'Updated',
   '升级中（预估）': 'Upgrading (est.)',
   '安装中（预估）': 'Installing (est.)',

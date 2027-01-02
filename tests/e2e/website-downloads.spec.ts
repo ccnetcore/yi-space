@@ -1,13 +1,17 @@
 import { test, expect, chromium, type Browser, type Page } from '@playwright/test';
+import { existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 let browser: Browser;
 let page: Page;
-const website = pathToFileURL(resolve('website/index.html')).href;
+const websitePath = resolve('yispace-website/index.html');
+const website = pathToFileURL(websitePath).href;
 const defaultPage = 'https://cnb.cool/yxai_chat/yi-space/-/releases';
 const githubPage = 'https://github.com/ccnetcore/yi-space/releases';
+
+test.skip(!existsSync(websitePath), 'yispace-website/ is gitignored and not present in this checkout');
 
 test.beforeEach(async () => {
   browser = await chromium.launch({ channel: 'msedge', headless: true });

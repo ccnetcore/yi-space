@@ -1142,12 +1142,42 @@
   max-height: calc(100vh - 8px);
   overflow-y: auto;
 }
+.project-menu.session-menu,
+.project-menu.workspace-tab-menu {
+  width: max-content;
+  min-width: 174px;
+  max-width: calc(100vw - 8px);
+}
 .session-menu button {
   min-height: 30px;
 }
-.session-menu button:last-child {
+.session-menu button:not(.danger) + .danger {
   border-top: 1px solid var(--line);
   border-radius: 0;
+}
+.worktree-deletion .workbench-form {
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+.worktree-deletion dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 14px;
+  margin: 0;
+}
+.worktree-deletion dt {
+  color: var(--muted);
+}
+.worktree-deletion dd {
+  margin: 0;
+  user-select: text;
+  white-space: pre-wrap;
+}
+.worktree-deletion [role='alert'] {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 9%, transparent);
+  border-inline-start: 3px solid var(--danger);
+  padding: 8px 12px;
 }
 .acp-tag,
 .project-session small.acp-tag,

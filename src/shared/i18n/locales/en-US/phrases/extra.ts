@@ -45,7 +45,6 @@ export const extraPhrases: Readonly<Record<string, string>> = {
   已就绪: 'Ready',
   待完善: 'Incomplete',
   安装指南: 'Install Guide',
-  保存默认配置: 'Save Defaults',
   // App & chat & contacts & composer
   'AI 伙伴 ·': 'AI Partner ·',
   加入群聊: 'Add to Group',

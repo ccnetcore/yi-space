@@ -103,6 +103,14 @@ export interface TerminalProject {
 export type WorktreePlan =
   | { available: false; reason: string }
   | { available: true; name: string; path: string; branch: string; error?: string };
+export interface WorktreeDeletionPreview {
+  token: string;
+  name: string;
+  path: string;
+  branch: string;
+  dirty: boolean;
+  unmerged: boolean;
+}
 export const remotePermissions = ['read-only', 'workspace', 'full'] as const;
 export type RemotePermission = typeof remotePermissions[number];
 export const DEFAULT_REMOTE_PERMISSION: RemotePermission = 'full';
@@ -113,6 +121,7 @@ export const remotePermissionLabels: Record<RemotePermission, string> = {
 export interface TerminalRecord {
   target?: { kind: 'ssh'; serverId: string } | { kind: 'powershell' };
   acpPermission?: string;
+  acpTitleSource?: 'default' | 'prompt' | 'agent';
   remotePermission?: RemotePermission;
   /** Full remote session creation URL. Credentials are stored separately by the main process. */
   remoteEndpoint?: string;
@@ -167,15 +176,26 @@ export interface TerminalBuffer {
   sequence: number;
   truncated: boolean;
 }
-export type CodexConfigName = 'config.toml' | 'auth.json';
-export interface CodexConfigFile {
-  name: CodexConfigName;
+export const terminalConfigFiles = {
+  codex: ['config.toml', 'auth.json'],
+  claudeCode: ['settings.json', '.claude.json'],
+  antigravity: ['settings.json', '.env'],
+} as const satisfies Record<WorkEngine, readonly [string, string]>;
+export type TerminalConfigName = (typeof terminalConfigFiles)[WorkEngine][number];
+export interface TerminalConfigFile {
+  name: TerminalConfigName;
   path: string;
   exists: boolean;
   size: number;
 }
-export interface CodexConfigDocument extends CodexConfigFile {
+export interface TerminalConfigDocument extends TerminalConfigFile {
   content: string;
+  revision: string;
+}
+export interface TerminalQuickConfig {
+  baseUrl: string;
+  apiKey: string;
+  modelId: string;
   revision: string;
 }
 export interface ToolEnvironment {
@@ -199,6 +219,7 @@ export interface TreeEntry {
 }
 export interface GitRepository {
   id: string;
+  worktreeSessionId?: string;
   name: string;
   alias?: string;
   path: string;

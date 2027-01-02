@@ -193,10 +193,8 @@ test('two-person groups, member collages, drawers, native file paste, drag and a
       models: [],
       defaultModel: '',
     });
-    const { onboarded, sidebarWidth, composerHeight, ...settings } = (
-      await window.yispace.call<any>('snapshot')
-    ).settings;
-    await window.yispace.call('settings.save', { ...settings, theme: 'light' });
+    const { workspaceRoot, concurrency, fontSize } = (await window.yispace.call<any>('snapshot')).settings;
+    await window.yispace.call('settings.save', { workspaceRoot, concurrency, fontSize, theme: 'light' });
   });
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   await page.screenshot({ path: 'docs/verification/files-pending-light.png' });

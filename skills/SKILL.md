@@ -1,5 +1,5 @@
 ---
-name: yispace-skills
+name: yispace
 description: 通过 SSH 部署 YiSpace Linux，配置意心 AI 和 Codex，连接 YiSpace Web 并返回访问地址。
 ---
 

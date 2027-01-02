@@ -43,7 +43,8 @@ import { AcpTag, EngineMark } from './codex-mark';
 import { sshAddress, type SshServer } from '../shared/ssh';
 import { PowerShellMark, SessionMark, SshAvatarIcon, SshMark } from './ssh-ui';
 import { SessionModeIllustration } from './session-mode-preview';
-import { WorktreeTag } from './worktree-tag';
+import { useWorktreeDelete, WorktreeTag } from './worktree-tag';
+import { useT } from './i18n';
 import { sessionCheckboxes } from './session-archive';
 
 export type SessionChoice = WorkMode | 'resume' | 'remote';
@@ -179,10 +180,16 @@ export function SessionMenu({
   select: (action: string) => void;
 }) {
   const menu = useRef<HTMLDivElement>(null);
+  const requestDeletion = useWorktreeDelete(target.record);
+  const t = useT();
   useLayoutEffect(() => {
-    menu.current?.showPopover();
-    menu.current?.querySelector('button')?.focus();
-  }, [target]);
+    const element = menu.current!;
+    element.showPopover();
+    const rect = element.getBoundingClientRect();
+    element.style.top = Math.max(4, Math.min(target.y, innerHeight - rect.height - 4)) + 'px';
+    element.style.left = Math.max(4, Math.min(target.x, innerWidth - rect.width - 4)) + 'px';
+    element.querySelector('button')?.focus();
+  }, [target, !!requestDeletion]);
   const items = [
     ['rename', target.record.remoteEndpoint ? '编辑' : '重命名', Pencil],
     ['restart', '重新启动', RotateCcw],
@@ -212,6 +219,10 @@ export function SessionMenu({
           {label}
         </button>
       ))}
+      {requestDeletion && <button role="menuitem" className="danger" onClick={() => {
+        dismiss();
+        requestDeletion();
+      }}><Trash2 size={15} />{t('app.worktree.delete')}</button>}
     </div>,
     document.body,
   );

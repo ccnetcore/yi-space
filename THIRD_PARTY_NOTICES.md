@@ -35,6 +35,11 @@ artwork sources and color/accessory choices are documented in
 Code syntax highlighting uses highlight.js 11.11.1 under the BSD-3-Clause license,
 included in `assets/licenses/highlight.js-LICENSE`.
 
+## Mermaid
+
+Mermaid diagrams are rendered locally with Mermaid 13.0.0. The MIT license and
+bundled third-party notices are included in `assets/licenses/mermaid-LICENSE`.
+
 ## Message math
 
 Message formulas use `remark-math` 6.0.0, `mdast-util-math` 3.0.0 and

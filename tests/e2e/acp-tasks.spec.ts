@@ -27,6 +27,7 @@ for (const transport of ['http', 'stdio'] as const)
     const store = new Store(data);
     store.mutate((state) => {
       state.settings.onboarded = true;
+      state.settings.acpAutoTitle = true;
       state.settings.learning = { accepted: true };
       state.terminalProjects.push({ id: 'project', name: '委派项目', workspace });
       state.terminals.push(
@@ -310,7 +311,7 @@ for (const transport of ['http', 'stdio'] as const)
       await expect.poll(async () => (await state()).terminals.length).toBe(3);
       expect((await state()).settings.terminalTabs?.selected).toBe('leader');
       const local = (await state()).terminals.find(t => t.workspace === workspace + '-1')!;
-      expect(local.name).toBe('workspace-1');
+      expect(local.name).toBe('yispace/1');
       const leader = () => page.evaluate(() => window.yispace.call<AcpSnapshot>('terminal.acp.state', 'leader'));
       const reports = async () => (await leader()).entries.filter(entry => entry.kind === 'user' && entry.text.startsWith('<yispace_task_result'));
       await expect.poll(async () => (await leader()).lastTurnStatus).toBe('waiting');
@@ -318,6 +319,9 @@ for (const transport of ['http', 'stdio'] as const)
       expect((await state()).terminalProcesses.find(item => item.id === 'leader')?.turnStatus).toBe('waiting');
       expect(await reports()).toHaveLength(1);
       expect((await state()).acpTasks.slice(-2).map(task => task.targetId)).toEqual([local.id, 'worker']);
+      await expect.poll(async () => (await state()).acpTasks.find(task => task.targetId === local.id)?.status,
+        { timeout: 20000 }).toBe('running');
+      expect((await state()).terminals.find(item => item.id === local.id)?.name).toBe('yispace/1');
       writeFileSync(join(root, 'release-build'), 'go');
       await expect.poll(async () => (await state()).acpTasks.find(task => task.title === '交给新建本地执行者；然后')?.delivery?.state).toBe('delivered');
       await expect.poll(async () => (await leader()).entries.at(-1)?.text).toBe('已集成第一项并验证');
@@ -394,7 +398,7 @@ for (const transport of ['http', 'stdio'] as const)
         const snapshot = await state();
         const remote = snapshot.terminals.find(row => row.remoteEndpoint)!;
         expect(remote.workspace).toBe(workspace + '-remote');
-        expect(remote.name).toBe('workspace-remote');
+        expect(remote.name).toBe('yispace/remote');
         expect(remote.remoteUseYiKey).toBe(true);
         expect(JSON.stringify(snapshot.terminals)).not.toContain(key);
         expect(snapshot.settings.terminalTabs?.selected).toBe('leader');
@@ -417,10 +421,11 @@ for (const transport of ['http', 'stdio'] as const)
       } else {
         await input.fill('使用工具分配独立目录');
         await input.press('Enter');
-        await expect.poll(async () => (await state()).acpTasks.find(t => t.title === '工具委派')?.status).toBe('completed');
+        await expect.poll(async () => (await state()).acpTasks.find(t => t.title === '工具委派')?.status,
+          { timeout: 20000 }).toBe('completed');
         const snapshot = await state();
         const direct = snapshot.terminals.find(t => t.workspace === workspace + '-direct');
-        expect(direct?.name).toBe('workspace-direct');
+        expect(direct?.name).toBe('yispace/direct');
         expect(snapshot.acpTasks.find(t => t.title === '工具委派')?.targetId).toBe(direct!.id);
         await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(940, 620));
         await exerciseChatDelegation(page);

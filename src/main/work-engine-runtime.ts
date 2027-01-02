@@ -6,7 +6,7 @@ import { AntigravityTerminalSession } from './antigravity-terminal-session';
 import { agyVariant } from './agy-options';
 import { ClaudeTerminalSession } from './claude-terminal-session';
 import { TerminalSession, type TerminalActivity } from './terminal-session';
-import { codexHomeFromEnvironment } from './terminal-config';
+import { agyLaunchEnvironment, codexHomeFromEnvironment } from './terminal-config';
 
 interface EngineRuntime {
   terminal(record: TerminalRecord, workspace: string, stateDir: string, env: NodeJS.ProcessEnv): {
@@ -42,7 +42,7 @@ export const workRuntimes: Record<WorkEngine, EngineRuntime> = {
     },
   },
   antigravity: {
-    terminal(record, _workspace, stateDir) {
+    terminal(record, _workspace, stateDir, env) {
       const session = new AntigravityTerminalSession(stateDir);
       const displayArgs = record.sessionId ? ['--conversation', record.sessionId] : [];
       displayArgs.push('--dangerously-skip-permissions');
@@ -51,9 +51,9 @@ export const workRuntimes: Record<WorkEngine, EngineRuntime> = {
       const variant = model ? agyVariant(model) : undefined;
       if (model) displayArgs.push('--model', variant?.separator === '-' && effort && variant.level !== effort ? variant.family : model);
       if (effort && variant?.separator !== ':') displayArgs.push('--effort', effort);
-      return { session, displayArgs, args: [...displayArgs, '--log-file', session.log] };
+      return { session, displayArgs, args: [...displayArgs, '--log-file', session.log], environment: agyLaunchEnvironment(env) };
     },
-    acpEnvironment(_record, env) { return env; },
+    acpEnvironment(_record, env) { return { ...env, ...agyLaunchEnvironment(env) }; },
   },
   claudeCode: {
     terminal(record, _workspace, stateDir) {

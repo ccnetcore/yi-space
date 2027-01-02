@@ -106,18 +106,14 @@ test('fresh install, drafts, groups, memory, security and restart persistence', 
   await expect(page.getByText('你拍了拍「小意」', { exact: true })).toBeVisible();
   await page.screenshot({ path: 'docs/verification/theme-dark.png' });
   await page.evaluate(async () => {
-    const { onboarded, sidebarWidth, composerHeight, ...settings } = (
-      await window.yispace.call<any>('snapshot')
-    ).settings;
-    await window.yispace.call('settings.save', { ...settings, theme: 'light' });
+    const { workspaceRoot, concurrency, fontSize } = (await window.yispace.call<any>('snapshot')).settings;
+    await window.yispace.call('settings.save', { workspaceRoot, concurrency, fontSize, theme: 'light' });
   });
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   await page.screenshot({ path: 'docs/verification/theme-light.png' });
   await page.evaluate(async () => {
-    const { onboarded, sidebarWidth, composerHeight, ...settings } = (
-      await window.yispace.call<any>('snapshot')
-    ).settings;
-    await window.yispace.call('settings.save', { ...settings, theme: 'dark' });
+    const { workspaceRoot, concurrency, fontSize } = (await window.yispace.call<any>('snapshot')).settings;
+    await window.yispace.call('settings.save', { workspaceRoot, concurrency, fontSize, theme: 'dark' });
   });
   await page.getByRole('button', { name: '关闭成员面板' }).click();
   // Typing @ filters members; keyboard selection must not send a message.

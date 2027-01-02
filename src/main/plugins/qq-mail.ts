@@ -182,7 +182,7 @@ export class QQMail {
       false,
     );
   }
-  tools(check: () => void, key: string): PluginTools {
+  tools(check: () => void, key: string): PluginTools<{ type: 'inputText'; text: string }> {
     const controller = new AbortController();
     return {
       namespace: 'qq_mail',

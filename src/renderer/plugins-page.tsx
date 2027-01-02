@@ -1,6 +1,16 @@
 import { useEffect, useState } from 'react';
 import { Check, Circle, ChevronRight, Lock } from 'lucide-react';
-import { defaultGitLabSettings, defaultMailSettings, gitlabAccessLabel, isBuiltinMcp, type GitLabSettings, type Plugin } from '../shared/plugins';
+import {
+  chromeModeLabel,
+  defaultChromeSettings,
+  defaultGitLabSettings,
+  defaultMailSettings,
+  gitlabAccessLabel,
+  isBuiltinMcp,
+  type ChromeSettings,
+  type GitLabSettings,
+  type Plugin,
+} from '../shared/plugins';
 import { Modal, type Act } from './ui';
 import { PluginLogo } from './plugin-logo';
 import { PluginSwitch } from './plugin-switch';
@@ -29,7 +39,107 @@ const builtinSummary: Record<string, string> = {
   'tencent-docs': '通过腾讯文档官方 MCP 搜索、阅读、创建和编辑在线文档。',
   'github-mcp': 'GitHub 官方远程 MCP，提供仓库、Issue、PR 等全部工具集。',
   'gitlab-mcp': '自托管 GitLab 源码、feature 分支、提交与合并请求，默认只读。',
+  'chrome-mcp': 'Google Chrome 官方 DevTools MCP，支持操作网页、截图、Console 与网络调试。',
 };
+
+function ChromeSetup({
+  plugin,
+  busy,
+  submit,
+}: {
+  plugin: Plugin;
+  busy: boolean;
+  submit: (data: Record<string, unknown>) => Promise<void>;
+}) {
+  const [settings, setSettings] = useState<ChromeSettings>(plugin.chromeSettings ?? defaultChromeSettings);
+  const remoteDebugUrl = 'chrome://inspect/#remote-debugging';
+  return (
+    <form
+      className="plugin-account-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit({ settings });
+      }}
+    >
+      <label>
+        连接模式
+        <select
+          value={settings.mode}
+          onChange={(e) =>
+            setSettings({
+              ...settings,
+              mode: e.target.value as ChromeSettings['mode'],
+            })
+          }
+        >
+          <option value="managed">独立浏览器（推荐，持久保留登录态）</option>
+          <option value="autoConnect">接管本机当前 Chrome（Chrome 144+）</option>
+          <option value="browserUrl">自定义 CDP 调试地址</option>
+        </select>
+      </label>
+
+      {settings.mode === 'managed' && (
+        <>
+          <p>由 YiSpace 自动拉起独立的本机 Chrome 窗口，登录态持久保存，不打扰你的日常浏览器。</p>
+          <label className="plugin-checkbox">
+            <input
+              type="checkbox"
+              checked={settings.headless}
+              onChange={(e) => setSettings({ ...settings, headless: e.target.checked })}
+            />
+            无头后台模式（不显示浏览器窗口）
+          </label>
+          <details>
+            <summary>高级选项</summary>
+            <label>
+              自定义浏览器路径（Chrome / Edge，留空自动检测）
+              <input
+                placeholder="例如 C:\Program Files\Google\Chrome\Application\chrome.exe"
+                value={settings.executablePath}
+                onChange={(e) => setSettings({ ...settings, executablePath: e.target.value.trim() })}
+              />
+            </label>
+          </details>
+        </>
+      )}
+
+      {settings.mode === 'autoConnect' && (
+        <>
+          <p>
+            直接连接你当前正在使用的 Chrome，复用全部已有登录态。请先在 Chrome 地址栏打开以下页面开启远程调试，首次连接时在 Chrome 弹窗点允许：
+          </p>
+          <div className="plugin-copy-row">
+            <code>{remoteDebugUrl}</code>
+            <CopyButton value={remoteDebugUrl} label="复制地址" />
+          </div>
+        </>
+      )}
+
+      {settings.mode === 'browserUrl' && (
+        <>
+          <p>连接已通过 --remote-debugging-port 启动的 Chrome / Edge 实例。</p>
+          <label>
+            CDP 调试地址
+            <input
+              type="url"
+              required
+              placeholder="http://127.0.0.1:9222"
+              value={settings.browserUrl}
+              onChange={(e) => setSettings({ ...settings, browserUrl: e.target.value.trim() })}
+            />
+          </label>
+        </>
+      )}
+
+      <button
+        className="primary"
+        disabled={busy || (settings.mode === 'browserUrl' && !settings.browserUrl.trim())}
+      >
+        {busy ? '正在验证连接…' : '验证并开启'}
+      </button>
+    </form>
+  );
+}
 
 function GitLabSetup({ settings, update }: { settings: GitLabSettings; update: (value: GitLabSettings) => void }) {
   function changeScope(scope: Partial<GitLabSettings>) {
@@ -255,6 +365,7 @@ export function PluginsPage({
     } else if (tab === 'mcp') {
       void perform('check', 'github-mcp');
       void perform('check', 'gitlab-mcp');
+      void perform('check', 'chrome-mcp');
     }
   }, [active, act, tab]);
 
@@ -274,10 +385,10 @@ export function PluginsPage({
     );
   }
 
-  async function installMeeting() {
+  async function installPackage(id: 'tmeet' | 'chrome-mcp') {
     const installation = { startedAt: performance.now(), complete: false };
     setWizard((w) => w && { ...w, installation, installFailed: false });
-    const installed = await perform('install', 'tmeet');
+    const installed = await perform('install', id);
     setWizard((w) =>
       w?.installation !== installation
         ? w
@@ -294,9 +405,10 @@ export function PluginsPage({
 
   function renderPluginCard(p: Plugin) {
     const operation = busy[p.id];
+    const installable = p.id === 'tmeet' || p.id === 'chrome-mcp';
     const setupLabel = p.configured
       ? '重新配置'
-      : p.checked && !p.installed && p.id === 'tmeet'
+      : p.checked && !p.installed && installable
         ? '安装插件'
         : '配置插件';
     return (
@@ -356,13 +468,21 @@ export function PluginsPage({
                   ? '官方 MCP'
                   : p.id === 'gitlab-mcp'
                     ? '自托管 · ' + gitlabAccessLabel(p.gitlabSettings)
-                  : p.id === 'github-mcp'
-                    ? '官方远程 MCP · 全局 $ 调用'
-                    : !p.checked
-                      ? '待检测'
-                      : p.installed
-                        ? 'CLI 已安装'
-                        : 'CLI 未安装'}
+                    : p.id === 'github-mcp'
+                      ? '官方远程 MCP · 全局 $ 调用'
+                      : p.id === 'chrome-mcp'
+                        ? !p.checked
+                          ? '待检测'
+                          : !p.installed
+                            ? 'MCP 未安装'
+                            : p.configured
+                              ? chromeModeLabel(p.chromeSettings) + ' · 全局 $ 调用'
+                              : 'MCP 已安装 · 待配置'
+                        : !p.checked
+                          ? '待检测'
+                          : p.installed
+                            ? 'CLI 已安装'
+                            : 'CLI 未安装'}
           </small>
           <button disabled={!!operation} onClick={() => openWizard(p.id)}>
             {setupLabel}
@@ -381,6 +501,7 @@ export function PluginsPage({
 
   const extensionPlugins = plugins.filter((item) => item.kind === 'builtin' && !isBuiltinMcp(item.id));
   const builtinMcps = plugins.filter((item) => isBuiltinMcp(item.id));
+  const currentInstallable = current?.id === 'tmeet' || current?.id === 'chrome-mcp';
 
   return (
     <section className="plugins-page" aria-label="插件管理">
@@ -442,7 +563,11 @@ export function PluginsPage({
               <div className="plugin-detail-tags">
                 <span className="native-meta-chip">
                   <Lock size={12} aria-hidden="true" />
-                  {detailPlugin.id === 'gitlab-mcp' ? gitlabAccessLabel(detailPlugin.gitlabSettings) : '内置只读'}
+                  {detailPlugin.id === 'gitlab-mcp'
+                    ? gitlabAccessLabel(detailPlugin.gitlabSettings)
+                    : detailPlugin.id === 'chrome-mcp'
+                      ? chromeModeLabel(detailPlugin.chromeSettings)
+                      : '内置只读'}
                 </span>
                 <span className={`plugin-conn-pill${detailPlugin.connected ? ' connected' : ''}`}>
                   <Circle size={7} fill="currentColor" />
@@ -466,7 +591,7 @@ export function PluginsPage({
                   </div>
                   {detail.data.endpoint && (
                     <div>
-                      <dt>服务地址</dt>
+                      <dt>{detailPlugin.id === 'chrome-mcp' ? '连接目标' : '服务地址'}</dt>
                       <dd className="mono">{detail.data.endpoint}</dd>
                     </div>
                   )}
@@ -502,7 +627,9 @@ export function PluginsPage({
               >
                 {detailPlugin.configured
                   ? '重新配置'
-                  : detailPlugin.checked && !detailPlugin.installed && detailPlugin.id === 'tmeet'
+                  : detailPlugin.checked &&
+                      !detailPlugin.installed &&
+                      (detailPlugin.id === 'tmeet' || detailPlugin.id === 'chrome-mcp')
                     ? '安装插件'
                     : '配置插件'}
               </button>
@@ -517,7 +644,9 @@ export function PluginsPage({
             <ol>
               {(current.id === 'github-mcp'
                 ? ['连接远程服务', '填写 Token', '完成']
-                : ['检测安装', '配置授权', '完成']
+                : current.id === 'chrome-mcp'
+                  ? ['检测安装', '连接模式', '完成']
+                  : ['检测安装', '配置授权', '完成']
               ).map((label, i) => (
                 <li key={label} aria-current={wizard.step === i + 1 ? 'step' : undefined}>
                   {wizard.step > i + 1 ? <Check size={14} /> : i + 1} {label}
@@ -525,7 +654,10 @@ export function PluginsPage({
               ))}
             </ol>
             {wizard.installation && wizard.step < 3 && (
-              <InstallProgress label="腾讯会议 CLI" installation={wizard.installation} />
+              <InstallProgress
+                label={current.id === 'chrome-mcp' ? 'Chrome DevTools MCP' : '腾讯会议 CLI'}
+                installation={wizard.installation}
+              />
             )}
             {wizard.step === 1 && (
               <>
@@ -536,20 +668,26 @@ export function PluginsPage({
                       : '正在检测…'
                     : (current.detail ?? '请检测插件所需的环境。')}
                 </p>
-                {current.id === 'tmeet' && !busy[current.id] && (!current.installed || wizard.installFailed) && (
-                  <ManualInstall part="tmeet" failed={wizard.installFailed} />
+                {currentInstallable && !busy[current.id] && (!current.installed || wizard.installFailed) && (
+                  <ManualInstall
+                    part={current.id === 'chrome-mcp' ? 'chrome-mcp' : 'tmeet'}
+                    failed={wizard.installFailed}
+                  />
                 )}
                 <div className="plugin-wizard-actions">
                   {!busy[current.id] &&
                     (!current.checked || !current.installed || wizard.installFailed) && (
                       <button onClick={() => void perform('check', current.id)}>重新检测</button>
                     )}
-                  {current.id === 'tmeet' && current.installed && (
-                    <button disabled={!!busy[current.id]} onClick={() => void installMeeting()}>
-                      重新安装 CLI
+                  {currentInstallable && current.installed && (
+                    <button
+                      disabled={!!busy[current.id]}
+                      onClick={() => void installPackage(current.id as 'tmeet' | 'chrome-mcp')}
+                    >
+                      {current.id === 'chrome-mcp' ? '重新安装 MCP' : '重新安装 CLI'}
                     </button>
                   )}
-                  {current.id === 'tmeet' &&
+                  {currentInstallable &&
                     current.checked &&
                     !current.installed &&
                     current.detail?.includes('需要 Node.js') && (
@@ -563,7 +701,8 @@ export function PluginsPage({
                       !!busy[current.id] || !current.checked || (current.id === 'qq-mail' && !current.installed)
                     }
                     onClick={async () => {
-                      if (!current.installed && current.id === 'tmeet') return installMeeting();
+                      if (!current.installed && currentInstallable)
+                        return installPackage(current.id as 'tmeet' | 'chrome-mcp');
                       if (!current.installed && !(await perform('install', current.id))) return;
                       setWizard((w) => (w && w.id === current.id ? { ...w, step: 2 } : w));
                     }}
@@ -573,7 +712,18 @@ export function PluginsPage({
                 </div>
               </>
             )}
-            {wizard.step === 2 && current.id !== 'tmeet' && (
+            {wizard.step === 2 && current.id === 'chrome-mcp' && (
+              <ChromeSetup
+                key={current.id}
+                plugin={current}
+                busy={!!busy[current.id]}
+                submit={async (data) => {
+                  if (await perform('configure', current.id, undefined, data))
+                    setWizard((w) => (w?.id === current.id ? { ...w, step: 3 } : w));
+                }}
+              />
+            )}
+            {wizard.step === 2 && current.id !== 'tmeet' && current.id !== 'chrome-mcp' && (
               <AccountSetup
                 key={current.id}
                 plugin={current}
@@ -644,7 +794,6 @@ export function PluginsPage({
           </div>
         </Modal>
       )}
-
     </section>
   );
 }

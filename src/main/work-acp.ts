@@ -164,6 +164,7 @@ export async function installWorkTool(
 
 export interface AcpInputEvents {
   started(id: string): void;
+  sessionTitle?(title: string): void;
   finished(id: string, result: AcpTurnResult, reply: string): string | void;
   discarded(id: string): void;
 }
@@ -182,6 +183,9 @@ export class WorkAcp {
   private sequence = 0;
   private connection!: ClientConnection;
   private child!: ChildProcessWithoutNullStreams;
+  get pid(): number | undefined {
+    return this.child?.pid;
+  }
   private exited!: Promise<void>;
   private timer?: NodeJS.Timeout;
   private optionsOnly = false;
@@ -189,6 +193,7 @@ export class WorkAcp {
   private yieldingForTasks = false;
   waitingInputId?: string;
   private replaying = true;
+  replayedTitle?: string;
   private session?: string;
   private images = new Map<string, string>();
   private profile?: string;
@@ -533,6 +538,10 @@ export class WorkAcp {
     const entries = this.state.entries;
     switch (update.sessionUpdate) {
       case 'session_info_update': {
+        if (!this.closing && update.title?.trim()) {
+          if (!this.replaying) this.inputEvents?.sessionTitle?.(update.title);
+          else if (this.record.sessionId) this.replayedTitle = update.title;
+        }
         const failure = acpReportedFailure(update._meta);
         if (failure?.status !== 'failed') return;
         const prompt = entries.findLast(entry => entry.kind === 'user');

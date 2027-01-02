@@ -26,6 +26,7 @@ import { liveStatuses, statusLabels } from '../shared/types';
 import { taskHasWork, taskTree } from '../shared/task-state';
 import { AttachmentView, Avatar, Badge, InteractionView, type Act } from './ui';
 import { CopyButton, CopyableCode } from './copy-button';
+import { useScopedTraces } from './use-traces';
 
 type Tab = 'overview' | 'execution' | 'members' | 'attention';
 const time = (at: number) =>
@@ -146,11 +147,12 @@ export function TaskDetail({
   useEffect(() => {
     if (!canResume) setResuming(false);
   }, [canResume]);
+  const runTraces = useScopedTraces(state, { runId: run?.id });
 
   if (!task && !run) return <div className="task-empty">未找到这项任务或执行记录。</div>;
   const events = run
     ? [
-        ...state.traces
+        ...runTraces
           .filter((t) => t.runId === run.id && t.kind !== 'usage')
           .map((trace) => ({ id: trace.id, at: trace.at, trace, message: undefined })),
         ...state.messages

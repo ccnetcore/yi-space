@@ -3,8 +3,9 @@ import { acpErrorFields, type AcpLog } from './acp-diagnostics';
 import { WorkAcp, installWorkTool, inspectAcp, inspectAllAcp } from './work-acp';
 import { RequestError } from '@agentclientprotocol/sdk';
 import { acpRequestError } from './acp-turn-result';
-import { AcpTaskService, delegationInstructions } from './acp-tasks';
-import { chatDelegationTargets } from '../shared/acp-tasks';
+import { AcpTaskService, delegationInstructions, isDelegationMessage } from './acp-tasks';
+import { acpInputText, chatDelegationTargets } from '../shared/acp-tasks';
+import { limitName } from '../shared/conversation';
 import type { Scheduler } from './scheduler';
 import { capabilityIds, inlineCapabilities, type Capabilities } from './capabilities';
 import { randomUUID } from 'node:crypto';
@@ -27,6 +28,8 @@ import { z } from 'zod';
 import { Store, id, terminalProjectFor } from './store';
 import { LocalTools, directory, psQuote } from './local-tools';
 import { GitManager } from './git-manager';
+import { isWorktreeCache, WorktreeDeletion } from './worktree-deletion';
+import { t as translate } from '../shared/i18n';
 import { parseTerminalArguments } from '../shared/terminal-command';
 import { TerminalConfig } from './terminal-config';
 import { findServer, sessionTarget, shellLaunch, sshAcpLaunch } from './ssh';
@@ -43,6 +46,47 @@ import type {
 } from '../shared/workbench';
 
 const ID = z.string().min(1).max(150);
+
+const titleText = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+function acpTitleChange(record: TerminalRecord, session: WorkAcp, title?: string) {
+  if (!record.acpTitleSource || record.mode !== 'acp' || record.archivedAt) return;
+  if (!title && record.acpTitleSource !== 'default') return;
+  const latest = session.state.entries.findLast((entry) => entry.kind === 'user');
+  if (isDelegationMessage(latest?.text) || isDelegationMessage(title)) return;
+  const first = session.state.entries.find(
+    (entry) =>
+      entry.kind === 'user' &&
+      !isDelegationMessage(entry.text) &&
+      !/^\s*<send_user_message_question_reply\b/.test(entry.text) &&
+      (entry.text.trim() || entry.images?.length),
+  );
+  if (!first && (!title || !record.sessionId || latest)) return;
+  const [message, file] = (first?.text ?? '').split(/(?:^|\n)📎 /, 2);
+  const attachment = file || first?.images?.[0]?.name;
+  const prompt =
+    titleText(acpInputText(message).split('<yispace_agent_references>', 1)[0]) ||
+    (attachment ? '📎 ' + attachment : '');
+  const native = titleText(title ?? '');
+  const prefix = titleText([message, file].filter(Boolean).join(' '));
+  const echo =
+    native === prompt ||
+    native === prefix ||
+    native === titleText(first?.text ?? '') ||
+    (native.endsWith('…') && prefix.startsWith(native.slice(0, -1))) ||
+    ((file || first?.capabilityNames?.length) && native.startsWith(prefix + ' '));
+  const generated = native && !echo && !/<(?:yispace_|send_user_message_question_reply)/.test(native);
+  if (!generated && record.acpTitleSource !== 'default') return;
+  const name = generated
+    ? native
+        .slice(0, 80)
+        .replace(/[\uD800-\uDBFF]$/, '')
+        .trimEnd()
+    : limitName(prompt).trimEnd();
+  const acpTitleSource = generated ? 'agent' : 'prompt';
+  if (!name || (name === record.name && record.acpTitleSource === acpTitleSource)) return;
+  return { name, acpTitleSource } as const;
+}
 
 function sessionScope(record?: Pick<TerminalRecord, 'target' | 'remoteEndpoint'>) {
   return record?.target?.kind === 'ssh' ? 'ssh:' + record.target.serverId : record?.remoteEndpoint;
@@ -76,13 +120,14 @@ function closeTab(tabs: { ids: string[]; selected?: string }, id: string) {
 export class TerminalManager extends EventEmitter {
   readonly tasks: AcpTaskService;
   private taskMcp: AcpTaskMcp;
-  private config: TerminalConfig;
   private live = new Map<string, Live>();
   private acp = new Map<string, WorkAcp>();
   private sshIdle = new Map<string, { lastActivity: number; files: number }>();
   private sshTimer?: NodeJS.Timeout;
   private transitions = new Map<string, Promise<unknown>>();
   private deletingProjects = new Set<string>();
+  private deletingWorktree?: string;
+  private worktreeDeletion: WorktreeDeletion;
   private openingSessions = new Map<string, string>();
   private pendingModes = new Map<string, WorkMode>();
   private processErrors = new Map<string, string>();
@@ -103,14 +148,24 @@ export class TerminalManager extends EventEmitter {
     private usageReporter?: YxUsageReporter,
   ) {
     super();
-    this.config = new TerminalConfig(() => this.tools.env());
+    this.worktreeDeletion = new WorktreeDeletion(store, tools, git, id => {
+      const session = this.acp.get(id);
+      const terminal = this.live.get(id);
+      if (this.closed || this.opening.has(id) || this.starting.has(id) || this.pendingModes.has(id) ||
+          this.turnActive(id) || session?.state.approvals?.length || session?.state.questions?.length ||
+          session?.turnStatus === 'waiting' || (terminal?.status === 'running' && terminal.submitted &&
+            (!terminal.session || terminal.session.turnStatus === 'idle')))
+        throw new Error(translate('app.worktree.busy'));
+    });
     this.tasks = new AcpTaskService(store, {
       chat,
       view: id => this.acp.get(id)?.state,
+      worktreeBranch: (creator, workspace) => git.delegatedWorktreeBranch(creator, workspace),
       yieldTurn: async (id, inputId) => { await this.acp.get(id)?.yieldForTasks(inputId); },
       create: async (creator, { engine, model, remote, worktree }) => {
         if (remote && worktree) this.yiKeyForEndpoint(DEFAULT_REMOTE_ACP_ENDPOINT);
-        const workspace = worktree ? await git.addWorktree(creator.workspace, worktree.name) : creator.workspace;
+        const linked = worktree ? await git.addWorktreeWithBranch(creator.workspace, worktree.name) : undefined;
+        const workspace = linked?.path ?? creator.workspace;
         const inheritedModel = engine === creator.engine && creator.acpModelExplicit !== false ? creator.acpModel : undefined;
         const inheritedEffort = engine === creator.engine && creator.acpReasoningEffortExplicit !== false
           ? creator.acpReasoningEffort : undefined;
@@ -124,7 +179,7 @@ export class TerminalManager extends EventEmitter {
               acpPermission: creator.acpPermission,
               ...(inheritedEffort !== undefined && { acpReasoningEffort: inheritedEffort, acpReasoningEffortExplicit: true }),
             }),
-          }, { background: true, connectOnFirstTask: !!worktree, preferredName: worktree ? basename(workspace) : undefined });
+          }, { delegated: { branch: linked?.branch } });
       },
       submit: async (id, text, inputId) => {
         if (!this.tasks.canSubmit(id, inputId)) return;
@@ -252,6 +307,11 @@ export class TerminalManager extends EventEmitter {
     const record = this.store.state.terminals.find((t) => t.id === key);
     if (!record) throw new Error('终端记录不存在');
     return record;
+  }
+  private terminalConfig(id: unknown) {
+    const record = this.record(id);
+    if (record.target || record.remoteEndpoint) throw new Error('仅支持本地工具配置');
+    return new TerminalConfig(() => this.tools.env(), record.engine);
   }
   private activeRecord(value: unknown) {
     const record = this.record(value);
@@ -492,6 +552,57 @@ export class TerminalManager extends EventEmitter {
     current.status = 'exited';
     current.pty.kill();
   }
+  processDescriptors() {
+    const records = new Map(this.store.state.terminals.map((item) => [item.id, item]));
+    const acp: {
+      id: string;
+      name: string;
+      engine: WorkEngine;
+      workspace: string;
+      status: 'working' | 'idle' | 'blocked';
+      pid?: number;
+      isSsh: boolean;
+      isRemote: boolean;
+    }[] = [];
+    for (const [id, session] of this.acp) {
+      const record = records.get(id);
+      if (!record) continue;
+      const turnStatus = session.turnStatus;
+      acp.push({
+        id,
+        name: record.name,
+        engine: record.engine,
+        workspace: record.workspace,
+        status: turnStatus === 'working' ? 'working' : turnStatus === 'blocked' ? 'blocked' : 'idle',
+        pid: session.pid,
+        isSsh: record.target?.kind === 'ssh',
+        isRemote: !!record.remoteEndpoint,
+      });
+    }
+    const terminals: {
+      id: string;
+      name: string;
+      command: string;
+      workspace: string;
+      status: 'running' | 'exited';
+      pid: number;
+      isSsh: boolean;
+    }[] = [];
+    for (const [id, live] of this.live) {
+      if (live.status !== 'running') continue;
+      const record = records.get(id);
+      terminals.push({
+        id,
+        name: record?.name ?? id,
+        command: live.command,
+        workspace: record?.workspace ?? '',
+        status: live.status,
+        pid: live.pty.pid,
+        isSsh: record?.target?.kind === 'ssh',
+      });
+    }
+    return { acp, terminals };
+  }
   dispose() {
     this.closed = true;
     this.tasks.stop();
@@ -506,6 +617,14 @@ export class TerminalManager extends EventEmitter {
     await Promise.all([...this.acp.keys()].map(id => this.closeAcp(id)));
   }
   async call(method: string, raw: unknown, accepting?: () => boolean, onReply?: (text: string) => void, internal = false): Promise<unknown> {
+    if (this.deletingWorktree) {
+      const deleting = this.deletingWorktree;
+      const input = raw as { id?: string; ids?: string[] } | null;
+      if (method === 'terminal.worktree.delete' || raw === deleting || input?.id === deleting ||
+          (Array.isArray(raw) && raw.includes(deleting)) || (Array.isArray(input?.ids) && input.ids.includes(deleting)) ||
+          (method === 'terminal.project.delete' && this.record(deleting).projectId === raw))
+        throw new Error(translate('app.worktree.busy'));
+    }
     if (!this.closed && !internal && ['terminal.acp.open', 'terminal.tasks.create', 'terminal.tasks.retry', 'terminal.tasks.redeliver', 'terminal.tasks.complete'].includes(method)) this.tasks.resume();
     if (method.startsWith('terminal.tasks.')) {
       const p = z.object({ id: ID, taskId: ID.optional(), beforeId: ID.optional(), prompt: z.string().trim().min(1).max(100000).optional(), input: z.unknown().optional() }).parse(raw);
@@ -556,11 +675,25 @@ export class TerminalManager extends EventEmitter {
     const key = typeof raw === 'string' ? raw : (raw as { id?: string } | null)?.id;
     const owner = key && this.store.state.terminals.find(t => t.id === key)?.projectId;
     if (owner && this.deletingProjects.has(owner)) throw new Error('项目正在删除');
+    if (method === 'terminal.worktree.preview') return this.worktreeDeletion.preview(ID.parse(raw));
+    if (method === 'terminal.worktree.delete') {
+      const id = ID.parse(key);
+      if (this.transitions.has(id)) throw new Error(translate('app.worktree.busy'));
+      this.deletingWorktree = id;
+      const operation = this.worktreeDeletion.execute(raw, () => this.stopForWorktreeDeletion(id),
+        () => this.dispatch('terminal.delete', id));
+      this.transitions.set(id, operation);
+      try { return await operation; }
+      finally {
+        this.transitions.delete(id);
+        this.deletingWorktree = undefined;
+      }
+    }
     // Serialize submissions with session changes so attachment reads preserve send order.
     if (key && [
       'terminal.open', 'terminal.acp.open', 'terminal.acp.configure', 'terminal.acp.permission', 'terminal.acp.send', 'terminal.acp.newChat',
       'terminal.acp.sendQueuedNow', 'terminal.acp.resumeQueue', 'terminal.acp.clearQueue', 'terminal.switch', 'terminal.restart',
-      'terminal.acp.submitTask', 'terminal.acp.removeTask', 'terminal.acp.reorderTask',
+      'terminal.acp.submitTask', 'terminal.acp.removeTask', 'terminal.acp.reorderTask', 'terminal.config.quick.save',
       'terminal.stop', 'terminal.delete', 'terminal.archive', 'terminal.restore', 'terminal.save', 'terminal.session.edit', 'terminal.project.delete', 'terminal.acp.stopTurns',
     ].includes(method)) {
       const previous = this.transitions.get(key);
@@ -606,6 +739,20 @@ export class TerminalManager extends EventEmitter {
     const credentials = JSON.parse(safeStorage.decryptString(await readFile(file)));
     if (credentials.endpoint !== endpoint) throw new Error('会话地址与保存的密钥不匹配');
     return credentials.apiKey as string;
+  }
+  private updateAcpTitle(id: string, session: WorkAcp, title?: string) {
+    if (this.closed || this.store.state.settings.acpAutoTitle === false || this.acp.get(id) !== session) return;
+    const record = this.store.state.terminals.find(item => item.id === id);
+    const change = record && acpTitleChange(record, session, title);
+    if (!change) return;
+    this.store.mutate(state => {
+      Object.assign(state.terminals.find(item => item.id === id)!, change);
+    });
+  }
+  private restoreAcpTitle(record: TerminalRecord) {
+    const session = this.acp.get(record.id);
+    if (!session || !record.sessionId || this.store.state.settings.acpAutoTitle === false) return;
+    Object.assign(record, acpTitleChange(record, session, session.replayedTitle));
   }
   private async connectAcp(record: TerminalRecord, interrupted?: { promptId: string; queuePaused: boolean }, strictOptions = false) {
     if (this.closed) throw new Error('应用正在退出');
@@ -659,7 +806,11 @@ export class TerminalManager extends EventEmitter {
       this.emit('work-update', record.id);
       this.finishPendingSwitch(record.id);
     }, remote, remote ? new RemoteAcpHistory(join(dbDir,'history.sqlite')) : undefined, log, mcpServers, {
-      started: inputId => this.tasks.started(record.id, inputId),
+      started: inputId => {
+        this.tasks.started(record.id, inputId);
+        this.updateAcpTitle(record.id, session);
+      },
+      sessionTitle: title => this.updateAcpTitle(record.id, session, title),
       finished: (inputId, result, reply) => {
         if (ssh && this.acp.get(record.id) === session) this.sshActivity(record.id);
         return this.tasks.finished(record.id, inputId, result, reply);
@@ -693,6 +844,7 @@ export class TerminalManager extends EventEmitter {
       }
       if (record.engine === 'antigravity' && this.store.state.terminals.some(t => t.id === record.id))
         this.saveSession(record.id, sessionId);
+      if (record.sessionId) this.updateAcpTitle(record.id, session, session.replayedTitle);
       log('connected', { sessionId }, 'info');
       if (previous) session.restoreQueue(previous, interrupted);
       if (ssh && session.state.connected) {
@@ -723,6 +875,21 @@ export class TerminalManager extends EventEmitter {
         this.emit('work-update', id);
         this.emit('changed');
       }
+    }
+  }
+  private async stopForWorktreeDeletion(id: string) {
+    const live = this.live.get(id);
+    this.stop(id);
+    let timeout: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        Promise.all([this.closeAcp(id), live?.exited]),
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(() => reject(new Error(translate('app.worktree.busy'))), 15000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timeout);
     }
   }
   private async removeSessionStorage(record: TerminalRecord) {
@@ -758,7 +925,7 @@ export class TerminalManager extends EventEmitter {
   private async saveRecord(raw: unknown, openProjectId?: string,
     remote?: {endpoint:string; apiKey?:string; useYiKey?:boolean; modelId:string},
     preferences?: Pick<TerminalRecord, 'acpModel' | 'acpModelExplicit' | 'acpReasoningEffort' | 'acpReasoningEffortExplicit' | 'acpPermission' | 'remotePermission'>,
-    options: { background?: boolean; connectOnFirstTask?: boolean; preferredName?: string; target?: TerminalRecord['target'] } = {}) {
+    options: { delegated?: { branch?: string }; preferredName?: string; target?: TerminalRecord['target'] } = {}) {
     const p = z
       .object({
         id: ID.optional(),
@@ -830,7 +997,7 @@ export class TerminalManager extends EventEmitter {
         }
       }
       // A fresh project tab opens its adapter from the workspace after the tab is visible.
-      if (mode === 'acp' && !old && (!openProjectId || sessionId || (remote && !options.connectOnFirstTask))) {
+      if (mode === 'acp' && !old && (!openProjectId || sessionId || (remote && !options.delegated?.branch))) {
         if (sessionId) this.openingSessions.set(sessionId, key);
         if (!remote && !options.target) await this.requireAcp(p.engine);
         const pending = { ...p, ...sessionSettings, sessionId, id: key, mode, workspace, createdAt: Date.now(), updatedAt: Date.now() };
@@ -846,7 +1013,9 @@ export class TerminalManager extends EventEmitter {
         if (!project || this.deletingProjects.has(project.id)) throw new Error('项目已删除或正在删除');
         const siblings = s.terminals.filter(t => t.projectId === project.id);
         let name = p.name;
-        if (openProjectId) {
+        if (options.delegated?.branch) {
+          name = options.delegated.branch;
+        } else if (openProjectId) {
           const preferred = options.preferredName?.trim().slice(0, 80);
           if (preferred) {
             if (!siblings.some(t => t.name === preferred)) {
@@ -869,6 +1038,7 @@ export class TerminalManager extends EventEmitter {
           ...p,
           ...sessionSettings,
           id: key, mode, name, projectId: project.id,
+          acpTitleSource: openProjectId ? 'default' : old?.name === name ? old.acpTitleSource : undefined,
           listOrder: old?.pinned ? old.listOrder : old?.listOrder ?? Math.max(-1, ...siblings.map(t => t.listOrder ?? -1)) + 1,
           workspace,
           extraArgs,
@@ -876,14 +1046,16 @@ export class TerminalManager extends EventEmitter {
           createdAt: old?.createdAt ?? Date.now(),
           updatedAt: Date.now(),
         };
+        if (options.delegated) delete record.acpTitleSource;
         delete record.startupCommand;
         delete record.legacyCommandNeedsReview;
+        if (!old) this.restoreAcpTitle(record);
         if (old) s.terminals[s.terminals.findIndex((t) => t.id === old.id)] = record;
         else s.terminals.push(record);
         if (openProjectId) {
           const tabs = s.settings.terminalTabs ??= { ids: [] };
           tabs.ids.push(key);
-          if (!options.background) tabs.selected = key;
+          if (!options.delegated) tabs.selected = key;
         }
         return record;
       });
@@ -1133,7 +1305,11 @@ export class TerminalManager extends EventEmitter {
       case 'terminal.session.rename': {
         const p = z.object({ id: ID, name: z.string().trim().min(1).max(80) }).parse(raw);
         if (this.record(p.id).remoteEndpoint) throw new Error('请使用 ACP api 会话的编辑菜单');
-        this.store.mutate(s => { s.terminals.find(t => t.id === p.id)!.name = p.name; });
+        this.store.mutate(s => {
+          const entry = s.terminals.find(t => t.id === p.id)!;
+          entry.name = p.name;
+          delete entry.acpTitleSource;
+        });
         return true;
       }
       case 'terminal.session.edit': {
@@ -1177,6 +1353,7 @@ export class TerminalManager extends EventEmitter {
         if (credentialsChanged || modelChanged) await this.closeAcp(p.id);
         this.store.mutate(s => {
           const entry = s.terminals.find(t => t.id === p.id)!;
+          if (entry.name !== p.name) delete entry.acpTitleSource;
           entry.name = p.name;
           entry.remoteEndpoint = endpoint;
           entry.remoteDefaultModel = p.modelId ?? defaultModel;
@@ -1294,6 +1471,7 @@ export class TerminalManager extends EventEmitter {
           const entry = s.terminals.find(t => t.id === p.id)!;
           entry.mode = p.mode;
           if (p.mode === 'acp') {
+            this.restoreAcpTitle(entry);
             if (entry.acpModel === undefined) {
               entry.acpModel = record.acpModel;
               entry.acpModelExplicit = false;
@@ -1307,34 +1485,49 @@ export class TerminalManager extends EventEmitter {
           return entry;
         });
       }
-      case 'terminal.config.list': {
-        const record = this.record(raw);
-        if (record.target || record.engine !== 'codex') throw new Error('仅支持本地 Codex 配置');
-        return this.config.list();
+      case 'terminal.config.list':
+        return this.terminalConfig(raw).list();
+      case 'terminal.config.quick': {
+        const id = ID.parse(raw);
+        const config = this.terminalConfig(id).quick();
+        const model = this.acp.get(id)?.state.options?.find(option => option.kind === 'model');
+        return { config, models: model?.choices ?? [] };
+      }
+      case 'terminal.config.quick.save': {
+        const { id, ...fields } = z.object({
+          id: ID,
+          baseUrl: z.string().trim().min(1).max(4096),
+          apiKey: z.string().trim().min(1).max(16384),
+          modelId: z.string().trim().min(1).max(1024),
+          revision: z.string().length(64),
+        }).strict().parse(raw);
+        this.terminalConfig(id).saveQuick(fields);
+        const record = this.record(id);
+        if (record.acpModel && record.acpModel !== 'default') {
+          this.store.mutate(state => {
+            const entry = state.terminals.find(item => item.id === id)!;
+            entry.acpModel = 'default';
+            entry.acpModelExplicit = false;
+          });
+        }
+        return true;
       }
       case 'terminal.config.read': {
-        const p = z
-          .object({ id: ID, name: z.enum(['config.toml', 'auth.json']) })
-          .strict()
-          .parse(raw);
-        const record = this.record(p.id);
-        if (record.target || record.engine !== 'codex') throw new Error('仅支持本地 Codex 配置');
-        return this.config.read(p.name);
+        const { id, name } = z.object({ id: ID, name: z.string() }).strict().parse(raw);
+        return this.terminalConfig(id).read(name);
       }
       case 'terminal.config.save': {
         const p = z
           .object({
             id: ID,
-            name: z.enum(['config.toml', 'auth.json']),
+            name: z.string(),
             content: z.string().max(1024 * 1024),
             revision: z.string().min(1).max(64),
             create: z.boolean().default(false),
           })
           .strict()
           .parse(raw);
-        const record = this.record(p.id);
-        if (record.target || record.engine !== 'codex') throw new Error('仅支持本地 Codex 配置');
-        return this.config.save(p.name, p.content, p.revision, p.create);
+        return this.terminalConfig(p.id).save(p.name, p.content, p.revision, p.create);
       }
       case 'terminal.restart': {
         const record = this.activeRecord(raw);
@@ -1619,6 +1812,8 @@ export class TerminalManager extends EventEmitter {
           await this.removeSessionStorage(record);
         }
         this.store.mutate(state => {
+          const worktree = targets.find(record => record.id === this.deletingWorktree);
+          if (worktree) state.repositories = state.repositories.filter(repo => !isWorktreeCache(repo, worktree.id, worktree.workspace));
           state.terminals = state.terminals.filter(entry => !ids.has(entry.id));
           if (state.settings.terminalTabs) for (const id of ids) closeTab(state.settings.terminalTabs, id);
         });

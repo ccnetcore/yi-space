@@ -7,6 +7,8 @@ import { SessionMark } from './ssh-ui';
 import { CopyButton } from './copy-button';
 import { listDrag } from './list-drag';
 import type { WorkDocument } from './workspace-diff';
+import { useWorktreeDelete } from './worktree-tag';
+import { useT } from './i18n';
 
 export type WorkTab = {
   key: string;
@@ -51,6 +53,9 @@ export function WorkspaceTabs({
   const rail = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const [menu, setMenu] = useState<{ key: string; x: number; y: number }>();
+  const t = useT();
+  const index = tabs.findIndex((tab) => tab.key === menu?.key);
+  const requestDeletion = useWorktreeDelete(tabs[index]?.record);
   const menuRef = useRef<HTMLDivElement>(null);
   const overflowId = useId();
   const overflow = useRef<HTMLDivElement>(null);
@@ -69,7 +74,7 @@ export function WorkspaceTabs({
     element.style.top = Math.max(3, Math.min(menu.y, innerHeight - rect.height - 3)) + 'px';
     element.style.left = Math.max(3, Math.min(menu.x, innerWidth - rect.width - 3)) + 'px';
     element.querySelector('button')?.focus();
-  }, [menu]);
+  }, [menu, !!requestDeletion]);
   const tabGap = 3;
   const minTabWidth = 156;
   const arrowWidth = 28;
@@ -80,7 +85,6 @@ export function WorkspaceTabs({
   const start = Math.max(0, tabs.findIndex((t) => t.key === selected) - size + 1);
   const visible = tabs.slice(start, start + size);
   const hidden = tabs.filter((t) => !visible.includes(t));
-  const index = tabs.findIndex((t) => t.key === menu?.key);
   function context(e: React.MouseEvent, tab: WorkTab) {
     e.preventDefault();
     overflow.current?.hidePopover();
@@ -191,7 +195,7 @@ export function WorkspaceTabs({
             popover="auto"
             role="menu"
             aria-label="标签操作"
-            className="project-menu"
+            className="project-menu workspace-tab-menu"
             style={{ left: menu.x, top: menu.y }}
             onToggle={(e) => {
               if (e.newState === 'closed') setMenu(undefined);
@@ -250,6 +254,10 @@ export function WorkspaceTabs({
                 deleteSession(tabs[index].record!);
               }}>删除</button>
             )}
+            {requestDeletion && <button role="menuitem" className="danger" onClick={() => {
+              setMenu(undefined);
+              requestDeletion();
+            }}>{t('app.worktree.delete')}</button>}
           </div>,
           document.body,
         )}

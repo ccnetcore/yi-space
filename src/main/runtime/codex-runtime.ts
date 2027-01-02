@@ -34,6 +34,9 @@ export class CodexRuntime implements AgentRuntime {
   private ready?: Promise<void>;
   private pluginHandlers = new Map<string, PluginTools>();
   private output = new RuntimeOutput(event => this.dispatch(event));
+  get pid(): number | undefined {
+    return this.child?.pid;
+  }
   constructor(private options: RuntimeOptions) {}
   private emit(event: RuntimeEvent) {
     this.output.emit(event);

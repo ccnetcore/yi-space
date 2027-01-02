@@ -12,13 +12,20 @@ import {
 } from 'node:fs';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { z } from 'zod';
-import { builtinPlugins, selectedPlugins, type Plugin } from '../../shared/plugins';
+import {
+  builtinPlugins,
+  chromeModeLabel,
+  defaultChromeSettings,
+  selectedPlugins,
+  type Plugin,
+} from '../../shared/plugins';
 import type { Store } from '../store';
 import { TencentMeeting } from './tmeet';
 import type { QQMail } from './qq-mail';
 import type { TencentDocs } from './tencent-docs';
 import type { GitHubMcp } from './github-mcp';
 import type { GitLabMcp } from './gitlab-mcp';
+import { ChromeMcp, chromeGuide } from './chrome-mcp';
 import type { PluginTools } from './plugin-tools';
 import { builtinSkill } from '../plugin-skills';
 
@@ -37,11 +44,16 @@ type Meeting = Pick<
   TencentMeeting,
   'check' | 'install' | 'configure' | 'verify' | 'binary' | 'config' | 'initAgent'
 >;
+type Chrome = Pick<
+  ChromeMcp,
+  'check' | 'install' | 'configure' | 'verify' | 'tools' | 'disconnect' | 'clear' | 'profileDir'
+>;
 
 export class Plugins {
   private busy = new Map<string, AbortController>();
   private starting = new Map<string, Promise<unknown>>();
   private directory: string;
+  private chrome: Chrome;
   constructor(
     private store: Store,
     private mail: Mail,
@@ -49,8 +61,15 @@ export class Plugins {
     private meeting: Meeting = new TencentMeeting(store.root),
     private github?: Pick<GitHubMcp, 'configure' | 'verify' | 'tools' | 'clear'>,
     private gitlab?: Pick<GitLabMcp, 'configure' | 'verify' | 'tools' | 'clear'>,
+    chrome?: Chrome,
   ) {
     this.directory = join(store.root, 'plugins', 'custom');
+    this.chrome =
+      chrome ??
+      new ChromeMcp(
+        store.root,
+        () => this.store.state.plugins.find((p) => p.id === 'chrome-mcp')?.chromeSettings,
+      );
   }
   private get(id: string) {
     const record = this.store.state.plugins.find((p) => p.id === id);
@@ -140,9 +159,14 @@ export class Plugins {
     const { id, enabled } = z.object({ id: z.string(), enabled: z.boolean().optional() }).parse(raw);
     const p = this.get(id);
     if (method === 'plugin.meetingLoginCommand' && id === 'tmeet') {
-      const quote = (value: string) => "'" + value.replace(/['‘’‚‛]/g, c => "'" + c) + "'";
-      return '$env:TMEET_CLI_CONFIG_DIR = ' + quote(this.meeting.config) + '\n& ' +
-        quote(this.meeting.binary()) + ' auth login --no-browser';
+      const quote = (value: string) => "'" + value.replace(/['‘’‚‛]/g, (c) => "'" + c) + "'";
+      return (
+        '$env:TMEET_CLI_CONFIG_DIR = ' +
+        quote(this.meeting.config) +
+        '\n& ' +
+        quote(this.meeting.binary()) +
+        ' auth login --no-browser'
+      );
     }
     if (method === 'plugin.detail') {
       if (p.kind !== 'builtin') {
@@ -156,15 +180,45 @@ export class Plugins {
           instructions: readFileSync(join(this.customPath(id), 'SKILL.md'), 'utf8'),
         };
       }
+      if (p.id === 'chrome-mcp') {
+        const settings = p.chromeSettings ?? defaultChromeSettings;
+        return {
+          id: p.id,
+          name: p.name,
+          builtin: true,
+          summary: 'Google Chrome 官方 DevTools MCP，支持页面快照、点击填表、截图、Console 与网络调试。',
+          protocol: `本地 stdio MCP（chrome-devtools-mcp）· ${chromeModeLabel(settings)}`,
+          endpoint:
+            settings.mode === 'browserUrl'
+              ? settings.browserUrl
+              : settings.mode === 'autoConnect'
+                ? 'chrome://inspect/#remote-debugging'
+                : this.chrome.profileDir,
+          scopeNote:
+            'YiSpace 全局内置 MCP：开启并连接后可在聊天及 Codex / Claude Code / Antigravity 的本地 ACP 会话中通过 $Chrome MCP 按需调用。浏览器会话跨轮次保持连接，停用插件或退出应用时自动释放。',
+          instructions:
+            `当前模式：${chromeModeLabel(settings)}\n\n` +
+            chromeGuide +
+            '\n\n- 独立浏览器模式：使用 YiSpace 专属配置目录持久保存登录态，不干扰日常 Chrome。\n' +
+            '- 接管本机 Chrome 模式：需 Chrome 144+ 并在地址栏打开 chrome://inspect/#remote-debugging 开启远程调试。\n' +
+            '- 自定义 CDP 地址模式：连接通过 --remote-debugging-port 启动的 Chrome 实例。',
+        };
+      }
       if (p.id === 'gitlab-mcp') {
         const settings = p.gitlabSettings;
         return {
-          id, name: p.name, builtin: true,
+          id,
+          name: p.name,
+          builtin: true,
           summary: '自托管 GitLab：读取源码、管理 feature 分支、提交与合并请求。',
           protocol: 'YiSpace 内置 MCP · GitLab REST API v4',
           endpoint: settings?.url,
-          scopeNote: '凭据加密保存在本机。选择 $GitLab MCP 后，当前会话后续消息均可使用，点击输入框中的插件标签即可移除。默认只读，写入和合并须单独授权。',
-          instructions: (settings ? `项目：${settings.project} → ${settings.target}\n权限：${settings.access}，自动流程：${settings.automation}\n\n` : '') + gitlabGuide,
+          scopeNote:
+            '凭据加密保存在本机。选择 $GitLab MCP 后，当前会话后续消息均可使用，点击输入框中的插件标签即可移除。默认只读，写入和合并须单独授权。',
+          instructions:
+            (settings
+              ? `项目：${settings.project} → ${settings.target}\n权限：${settings.access}，自动流程：${settings.automation}\n\n`
+              : '') + gitlabGuide,
         };
       }
       if (p.id === 'github-mcp') {
@@ -237,6 +291,7 @@ export class Plugins {
       const isDocs = id === 'tencent-docs';
       const isGitHub = id === 'github-mcp';
       const isGitLab = id === 'gitlab-mcp';
+      const isChrome = id === 'chrome-mcp';
       if (method === 'plugin.toggle') {
         if (enabled === undefined) throw new Error('缺少开关状态');
         if (enabled && !p.configured) throw new Error('请先完成配置');
@@ -250,19 +305,23 @@ export class Plugins {
             } else if (isGitHub) {
               if (!this.github) throw new Error('GitHub MCP 尚未初始化。');
               await this.github.verify(signal);
-            }
-            else await this.meeting.verify(signal);
+            } else if (isChrome) {
+              await this.chrome.verify(signal);
+            } else await this.meeting.verify(signal);
           } catch (e) {
             this.update(id, { enabled: false, connected: false });
             throw e;
           }
+        }
+        if (!enabled && isChrome) {
+          await this.chrome.disconnect();
         }
         signal.throwIfAborted();
         this.update(id, {
           enabled,
           connected: p.kind === 'builtin' && enabled,
           error: undefined,
-          ...(isGitLab && !enabled && { revision: p.revision + 1 }),
+          ...((isGitLab || isChrome) && !enabled && { revision: p.revision + 1 }),
         });
         return true;
       }
@@ -272,6 +331,8 @@ export class Plugins {
           if (!p.checked) throw new Error('请先检测环境');
           if (id === 'tmeet') {
             await this.meeting.install(signal);
+          } else if (isChrome) {
+            await this.chrome.install(signal);
           } else if (isGitHub || isGitLab) {
             this.update(id, { installed: true, error: undefined });
           } else {
@@ -292,7 +353,9 @@ export class Plugins {
                       ? '已内置 GitLab MCP，无需安装。下一步验证自托管实例与项目。'
                       : '连接 GitHub 官方远程 MCP，无需安装。',
               }
-            : await this.meeting.check();
+            : isChrome
+              ? await this.chrome.check()
+              : await this.meeting.check();
         signal.throwIfAborted();
         this.update(id, {
           checked: true,
@@ -308,6 +371,7 @@ export class Plugins {
         if (!p.installed) throw new Error('请先完成环境检测和安装');
         let mailSettings: Plugin['mailSettings'];
         let gitlabSettings: Plugin['gitlabSettings'];
+        let chromeSettings: Plugin['chromeSettings'];
         if (isMail) {
           const { account } = z.object({ account: z.unknown() }).parse(raw);
           mailSettings = await this.mail.configure(account, signal);
@@ -321,6 +385,8 @@ export class Plugins {
           if (!this.github) throw new Error('GitHub MCP 尚未初始化。');
           const { token } = z.object({ token: z.string().trim().min(1).max(512).regex(/^\S+$/) }).parse(raw);
           await this.github.configure(token, signal);
+        } else if (isChrome) {
+          chromeSettings = await this.chrome.configure(raw, signal);
         } else await this.meeting.configure(signal);
         signal.throwIfAborted();
         this.update(id, {
@@ -331,6 +397,7 @@ export class Plugins {
           revision: p.revision + 1,
           ...(mailSettings && { mailSettings }),
           ...(gitlabSettings && { gitlabSettings }),
+          ...(chromeSettings && { chromeSettings }),
         });
         return true;
       }
@@ -426,6 +493,18 @@ export class Plugins {
             ? gitlabGuide
             : '通过 GitHub MCP 使用 GitHub 官方提供的工具集。YiSpace 工具名以 github_mcp_ 加官方工具名暴露，调用时会转回官方名称。写入前根据用户指令核对目标仓库、对象和操作内容。',
         );
+      } else if (p.id === 'chrome-mcp') {
+        const revision = p.revision;
+        const check = () => {
+          if (
+            !selectedPlugins(this.store.state.plugins, temporary).some(
+              (current) => current.id === p.id && current.revision === revision,
+            )
+          )
+            throw new Error(`${p.name} 配置已更改或已关闭。`);
+        };
+        pluginTools.push(this.chrome.tools(check));
+        guides.push(chromeGuide);
       } else if (p.id === 'tmeet') {
         const cli = this.meeting.binary();
         this.meeting.initAgent(agent, model);
@@ -451,12 +530,17 @@ export class Plugins {
   cancel() {
     for (const controller of this.busy.values()) controller.abort();
   }
+  async dispose() {
+    this.cancel();
+    await this.chrome.disconnect();
+  }
   reset() {
     this.cancel();
     this.mail.clear();
     this.docs.clear();
     this.github?.clear();
     this.gitlab?.clear();
+    this.chrome.clear();
     this.store.mutate((s) => {
       s.plugins = builtinPlugins();
       for (const c of s.conversations) delete c.pluginIds;

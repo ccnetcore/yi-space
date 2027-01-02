@@ -7,6 +7,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { z } from 'zod';
 import type { McpServer as AcpMcpServer } from '@agentclientprotocol/sdk';
 import { delegateAcpTaskSchema, delegationInstructions, reportAcpTaskSchema, type AcpTaskService } from './acp-tasks';
+import { isPluginToolResult, toMcpContent } from './plugins/plugin-tools';
 
 export class AcpTaskMcp {
   private credentials = new Map<string, string>();
@@ -104,7 +105,7 @@ export class AcpTaskMcp {
     if (this.capability) server.registerTool('yispace_capability',{
       description:'列出本轮用户选中的工具（不传参数），或用 tool 和 args 调用其中一个工具。',
       inputSchema:{tool:z.string().optional(),args:z.record(z.string(),z.unknown()).optional()},
-    },async input=>result(await this.capability!(actorId,input)));
+    },async input=>{const value=await this.capability!(actorId,input);return isPluginToolResult(value)?{isError:!value.success,content:value.contentItems.map(toMcpContent)}:result(value);});
     server.registerTool(
       'list_agents',
       { description: '列出当前项目可接单的本地 ACP 桌面端和远程 Antigravity CLI ACP api 会话及运行状态。', inputSchema: {} },

@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AcpComposer } from './acp-composer';
 import { AcpQuestionCard } from './acp-question-card';
 import { chatTimestamp } from '../shared/chat-turns';
@@ -38,6 +38,9 @@ import './work-acp.css';
 import { antigravityInstallUrl, workEngines, workInstallArgs, type WorkEngine } from '../shared/work-engines';
 import { AcpTag, EngineMark } from './codex-mark';
 import { SessionMark } from './ssh-ui';
+
+const ACP_BLOCK_WINDOW_INITIAL = 40;
+const ACP_BLOCK_WINDOW_STEP = 40;
 
 const AcpMarkdown = memo(function AcpMarkdown({ text, answer }: { text: string; answer?: boolean }) {
   return <MessageMarkdown remarkPlugins={[remarkGfm]} components={{ pre: answer ? CopyableCode : HighlightedCode }}>
@@ -557,11 +560,23 @@ export function AcpWorkspace({
   const [showTurnNavigation, setShowTurnNavigation] = useState(false);
   const [editingPrompt, setEditingPrompt] = useState<{ id: string; text: string }>();
   const [savingEditPrompt, setSavingEditPrompt] = useState(false);
+  const [visibleBlockCount, setVisibleBlockCount] = useState(ACP_BLOCK_WINDOW_INITIAL);
   const entries = view?.entries ?? [];
   const boundary = clearedThrough ? entries.findIndex(item => item.id === clearedThrough) : -1;
   const visibleEntries = useMemo(() => boundary < 0 ? entries : entries.slice(boundary + 1), [entries, boundary]);
   const userTurns = useMemo(() => visibleEntries.filter(item => item.kind === 'user'), [visibleEntries]);
   const blocks = useMemo(() => messageBlocks(visibleEntries), [visibleEntries]);
+  const hiddenBlockCount = Math.max(0, blocks.length - visibleBlockCount);
+  const renderedBlocks = useMemo(
+    () => (hiddenBlockCount > 0 ? blocks.slice(hiddenBlockCount) : blocks),
+    [blocks, hiddenBlockCount],
+  );
+  const prependAnchor = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
+  const pendingScrollTarget = useRef<string | undefined>(undefined);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const dirtyWhileHidden = useRef(false);
+  const refreshStateRef = useRef<() => void>(() => {});
   const pluginKey = selectionKey(state, { terminalId: record.id }, record.remoteCredentialRevision);
   const [entry] = useState(() => {
     const existing = drafts.get(record.id) ?? new ChatDraftEntry();
@@ -575,6 +590,12 @@ export function AcpWorkspace({
   function isAtBottom(element: HTMLDivElement) {
     return element.scrollHeight - element.scrollTop - element.clientHeight < 64;
   }
+  const loadEarlierBlocks = useCallback((step = ACP_BLOCK_WINDOW_STEP) => {
+    const el = scroll.current;
+    if (el) prependAnchor.current = { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop };
+    pinned.current = false;
+    setVisibleBlockCount((count) => count + step);
+  }, []);
   function followLatest() {
     pinned.current = true;
     position.acp = undefined;
@@ -604,7 +625,9 @@ export function AcpWorkspace({
   }
   useEffect(() => {
     let alive = true,
-      revision = 0;
+      revision = 0,
+      stateInFlight = false,
+      stateAgain = false;
     const read = async (open = false) => {
       const version = ++revision;
       try {
@@ -628,20 +651,53 @@ export function AcpWorkspace({
         if (open && alive) setOpening(false);
       }
     };
+    const refreshState = () => {
+      if (stateInFlight) {
+        stateAgain = true;
+        return;
+      }
+      stateInFlight = true;
+      void (async () => {
+        try {
+          do {
+            stateAgain = false;
+            await read(false);
+          } while (alive && stateAgain);
+        } finally {
+          stateInFlight = false;
+        }
+      })();
+    };
+    refreshStateRef.current = refreshState;
+    dirtyWhileHidden.current = false;
     setOpening(!sshOffline);
     const off = window.yispace.onWorkUpdate((id, config) => {
       if (id !== record.id) return;
-      if (config) setView(previous => previous && { ...previous, ...config });
-      else void read();
+      if (config) {
+        setView(previous => previous && { ...previous, ...config });
+        return;
+      }
+      if (!visibleRef.current) {
+        dirtyWhileHidden.current = true;
+        return;
+      }
+      refreshState();
     });
     if (sshOffline) void read();
     else if (record.remoteEndpoint) void read().then(() => { if (alive) void read(true); });
     else void read(true);
     return () => {
       alive = false;
+      refreshStateRef.current = () => {};
       off();
     };
   }, [record.id, record.engine, attempt, reconnect]);
+  useEffect(() => {
+    if (visible && dirtyWhileHidden.current) {
+      dirtyWhileHidden.current = false;
+      refreshStateRef.current();
+    }
+  }, [visible]);
   useLayoutEffect(() => {
     const element = scroll.current;
     if (!element || !visible || !view?.connected) return;
@@ -657,8 +713,24 @@ export function AcpWorkspace({
     return () => observer.disconnect();
   }, [visible, view?.connected, position]);
   useLayoutEffect(() => {
-    if (visible && pinned.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
-  }, [visible, visibleEntries, view?.working]);
+    const el = scroll.current;
+    if (!el) return;
+    if (prependAnchor.current) {
+      const anchor = prependAnchor.current;
+      prependAnchor.current = null;
+      el.scrollTop = anchor.scrollTop + (el.scrollHeight - anchor.scrollHeight);
+      return;
+    }
+    if (pendingScrollTarget.current) {
+      const target = document.getElementById(pendingScrollTarget.current);
+      if (target) {
+        pendingScrollTarget.current = undefined;
+        target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        return;
+      }
+    }
+    if (visible && pinned.current) el.scrollTop = el.scrollHeight;
+  }, [visible, renderedBlocks, view?.working]);
   return (
     <section className="acp-workspace" data-content-width={contentWidth} aria-label={workEngines[record.engine].name + ' ACP 工作区'}>
       <div className="acp-transcript-wrap">
@@ -670,6 +742,7 @@ export function AcpWorkspace({
           onNewChat={() => void runSessionAction('new')}
           onClear={() => {
             setClearedThrough(entries.at(-1)?.id);
+            setVisibleBlockCount(ACP_BLOCK_WINDOW_INITIAL);
             followLatest();
           }}
           onExport={() => void runSessionAction('export')}
@@ -694,10 +767,23 @@ export function AcpWorkspace({
                     key={turn.id}
                     title={turn.createdAt ? chatTimestamp(turn.createdAt) : undefined}
                     onClick={() => {
-                      document.getElementById(`acp-message-${turn.id}`)?.scrollIntoView({
-                        block: 'center',
-                        behavior: 'smooth',
-                      });
+                      const targetId = `acp-message-${turn.id}`;
+                      const existing = document.getElementById(targetId);
+                      if (existing) {
+                        existing.scrollIntoView({
+                          block: 'center',
+                          behavior: 'smooth',
+                        });
+                      } else {
+                        const blockIndex = blocks.findIndex(
+                          (block) => 'message' in block && block.message.id === turn.id,
+                        );
+                        if (blockIndex >= 0) {
+                          pinned.current = false;
+                          pendingScrollTarget.current = targetId;
+                          setVisibleBlockCount((count) => Math.max(count, blocks.length - blockIndex + 4));
+                        }
+                      }
                       setShowTurnNavigation(false);
                     }}
                   >
@@ -715,8 +801,12 @@ export function AcpWorkspace({
           ref={scroll}
           onScroll={(e) => {
             if (!visible || !view?.connected || !e.currentTarget.clientHeight) return;
-            const atEnd = isAtBottom(e.currentTarget);
-            position.acp = atEnd ? undefined : e.currentTarget.scrollTop;
+            const el = e.currentTarget;
+            if (hiddenBlockCount > 0 && el.scrollTop < 120 && !prependAnchor.current) {
+              loadEarlierBlocks();
+            }
+            const atEnd = isAtBottom(el);
+            position.acp = atEnd ? undefined : el.scrollTop;
             setAtBottom(atEnd);
             pinned.current = atEnd;
           }}
@@ -733,7 +823,14 @@ export function AcpWorkspace({
               <p>{boundary >= 0 ? '继续发送消息会沿用本次对话的上下文。' : record.target ? record.name : record.workspace}</p>
             </div>
           )}
-          {blocks.map((block) => {
+          {hiddenBlockCount > 0 && (
+            <div className="acp-earlier-bar">
+              <button type="button" className="acp-earlier-button" onClick={() => loadEarlierBlocks()}>
+                加载更早记录（还有 {hiddenBlockCount} 段）
+              </button>
+            </div>
+          )}
+          {renderedBlocks.map((block) => {
             if ('error' in block) return (
               <p key={'error:' + block.promptId} role="alert" className="workbench-error acp-request-error">
                 {block.error}

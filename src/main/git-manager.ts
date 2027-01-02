@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { Store, id } from './store';
 import { LocalTools, directory, runFile } from './local-tools';
 import { createWorktree, linkedWorktreeRoot, planWorktree } from './git-worktrees';
+import { t } from '../shared/i18n';
 import { workspaceMutationPath } from './workspace-file';
 import { gitNewFileStatus, type GitCommitFile, type GitFile, type GitRepository, type GitStatus, type WorkspaceBranches } from '../shared/workbench';
 
@@ -44,6 +45,7 @@ export function parseGitStatus(output: string): GitFile[] {
   return files;
 }
 export class GitManager {
+  private removingWorktree = false;
   private locks = new Set<string>();
   private worktreeQueues = new Map<string, Promise<void>>();
   constructor(
@@ -52,7 +54,16 @@ export class GitManager {
     private trashItem?: (path: string) => Promise<void>,
   ) {}
   get busy() {
-    return this.locks.size > 0 || this.worktreeQueues.size > 0;
+    return this.removingWorktree || this.locks.size > 0 || this.worktreeQueues.size > 0;
+  }
+  async withWorktreeRemoval<Result>(operation: () => Promise<Result>) {
+    if (this.busy) throw new Error(t('app.worktree.busy'));
+    this.removingWorktree = true;
+    try {
+      return await operation();
+    } finally {
+      this.removingWorktree = false;
+    }
   }
   private repositoryRecord(value: unknown) {
     const key = ID.parse(value);
@@ -91,16 +102,60 @@ export class GitManager {
     const result = await this.run(cwd, ['rev-parse', '--show-toplevel']);
     return directory(result.stdout.trim());
   }
-  private add(path: string): GitRepository {
+  private async pushCredentialOptions(cwd: string, remotes: GitStatus['remotes']) {
+    const hosts = new Set<string>();
+    for (const remote of remotes) {
+      const url = URL.parse(remote.url);
+      if (url?.protocol !== 'https:') continue;
+      if (url.username || url.password) return [];
+      hosts.add(url.host);
+    }
+    if (!hosts.size) return [];
+    const keys = await this.run(
+      cwd,
+      ['config', '--show-scope', '--name-only', '--get-regexp', '^credential(\\..*)?\\.(helper|username|usehttppath)$'],
+      true,
+    );
+    if (keys.code !== 0) return [];
+    const entries = keys.stdout.trimEnd().split(/\r?\n/);
+    const sharedHelper = entries.some((entry) => /^(system|global)\tcredential\.helper$/.test(entry));
+    const repositoryHelper = entries.some((entry) => /^(local|worktree)\tcredential\.helper$/.test(entry));
+    if (!sharedHelper || !repositoryHelper || entries.includes('command\tcredential.helper')) return [];
+    for (const entry of entries) {
+      if (entry.endsWith('\tcredential.helper')) continue;
+      const scope = /\tcredential\.(.+)\.[^.]+$/.exec(entry)?.[1];
+      const url = scope && URL.parse(scope);
+      if (!url || url.host.includes('*')) return [];
+      hosts.delete(url.host);
+    }
+    if (!hosts.size) return [];
+    const reset = await this.run(
+      cwd,
+      ['config', '--name-only', '--get-regexp', '^credential\\.helper$', '^$'],
+      true,
+    );
+    if (reset.code !== 1) return [];
+    return [...hosts].flatMap((host) => ['-c', `credential.https://${host}.useHttpPath=true`]);
+  }
+  private add(path: string, worktreeSessionId?: string): GitRepository {
     const existing = this.store.state.repositories.find((r) => r.path.toLowerCase() === path.toLowerCase());
+    if (existing?.worktreeSessionId && !worktreeSessionId) {
+      return this.store.mutate(state => {
+        const repo = state.repositories.find(item => item.id === existing.id)!;
+        delete repo.worktreeSessionId;
+        return repo;
+      });
+    }
     if (existing) return existing;
     return this.store.mutate((s) => {
-      const record = { id: id(), path, name: basename(path), createdAt: Date.now() };
+      const record = { id: id(), path, name: basename(path), createdAt: Date.now(),
+        ...(worktreeSessionId && { worktreeSessionId }) };
       s.repositories.push(record);
       return record;
     });
   }
   private async lock<T>(key: string, fn: () => Promise<T>) {
+    if (this.removingWorktree) throw new Error(t('app.worktree.busy'));
     if (this.locks.has(key)) throw new Error('此仓库正在执行操作，请等待完成');
     this.locks.add(key);
     try {
@@ -110,6 +165,22 @@ export class GitManager {
     }
   }
   async addWorktree(path: string, name?: string): Promise<string> {
+    return (await this.addWorktreeWithBranch(path, name)).path;
+  }
+  async delegatedWorktreeBranch(creator: string, workspace: string) {
+    const root = directory(creator);
+    const target = directory(workspace);
+    const list = await this.run(root, ['worktree', 'list', '--porcelain', '-z']);
+    for (const row of list.stdout.split('\0\0')) {
+      const [path, ...fields] = row.split('\0');
+      if (!path.startsWith('worktree ') || relative(target, path.slice(9))) continue;
+      const ref = fields.find(field => field.startsWith('branch refs/heads/yispace/'));
+      if (!ref || fields.some(field => field.startsWith('prunable'))) return;
+      const branch = ref.slice('branch refs/heads/'.length);
+      if (!relative(target, root + '-' + branch.slice('yispace/'.length))) return branch;
+    }
+  }
+  async addWorktreeWithBranch(path: string, name?: string) {
     const root = directory(path);
     const common = await this.run(root, ['rev-parse', '--git-common-dir']);
     const key = directory(resolve(root, common.stdout.trimEnd()));
@@ -326,6 +397,7 @@ export class GitManager {
       return this.store.mutate(s => {
         const repo = s.repositories.find(r => r.id === id);
         if (!repo) throw new Error('仓库记录不存在');
+        delete repo.worktreeSessionId;
         const groups = (s.settings.gitProjectGroups ??= []);
         if (project && !groups.includes(project)) groups.push(groupName.parse(project));
         if (project) repo.project = project;
@@ -338,6 +410,16 @@ export class GitManager {
     if (method === 'git.changes') {
       const repo = this.repository(raw);
       return parseGitStatus((await this.run(repo.path, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])).stdout);
+    }
+    if (method === 'git.worktree.repository') {
+      const id = ID.parse(raw);
+      const record = this.store.state.terminals.find(item => item.id === id);
+      if (!record || record.archivedAt || record.target?.kind === 'ssh' || record.remoteEndpoint)
+        throw new Error(t('app.worktree.unsafe'));
+      const root = await this.root(record.workspace);
+      if (this.removingWorktree || !this.store.state.terminals.some(item => item.id === id && item.workspace === root))
+        throw new Error(t('app.worktree.busy'));
+      return this.add(root, id);
     }
     if (method === 'git.add') return this.add(await this.root(text.parse(raw)));
     if (method === 'git.init') {
@@ -555,14 +637,17 @@ export class GitManager {
             break;
           case 'push': {
             const state = await this.status(repo);
-            if (state.upstream) result = await run(['push'], true);
-            else {
+            const args = ['push'];
+            let targets = state.remotes;
+            if (!state.upstream) {
               const remote = p.remote || state.remotes[0]?.name;
-              if (!remote || !state.remotes.some((r) => r.name === remote))
-                throw new Error('请先添加远程仓库');
+              targets = state.remotes.filter((entry) => entry.name === remote);
+              if (!remote || !targets.length) throw new Error('请先添加远程仓库');
               const branch = await ref(state.branch);
-              result = await run(['push', '--set-upstream', remote, branch], true);
+              args.push('--set-upstream', remote, branch);
             }
+            const options = await this.pushCredentialOptions(repo.path, targets);
+            result = await run([...options, ...args], true);
             break;
           }
           case 'branch.create':
